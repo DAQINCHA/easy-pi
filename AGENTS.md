@@ -2,6 +2,24 @@
 
 本文件是根 `AGENTS.md` 的补充，**只在改动这个项目的界面 / 皮肤时参考**。目录结构、技术选型、测试与发布规矩仍按根 `AGENTS.md`。
 
+## 皮肤清单与状态
+
+扩展新皮肤前先来这张表对一下现状。`id` 就是 `public/js/app.js` 里 `SKINS` 的 id，也是 `public/styles.css` 里 `data-skin` 的取值；预览文件放在 `skin_preview/`，双击即可打开，不连会话、不改项目代码。
+
+| 皮肤 | id | 预览文件 | 状态 | 一句话样子 |
+| --- | --- | --- | --- | --- |
+| 单色反差 | `classic` | `skin_preview/单色反差.html` | 已实现 | 纯黑白 + 柠黄，直角 + 白线 + 硬投影 |
+| 赭红纸本 | `paper` | `skin_preview/赭红纸本.html` | 已实现 | 暖纸底 + 赭红，细线排版感 |
+| 赛博终端 | `cyber` | `skin_preview/赛博终端.html` | 已实现 | 冷黑底 + 电光青，直角 + CRT 扫描线 |
+| 蓝调海盐 | `sea-salt` | `skin_preview/蓝调海盐.html` | 已实现 | 冷蓝灰 + 深青，扁平瓷面 + 大圆角 |
+| 极光玻璃 | `aurora` | `skin_preview/极光玻璃.html` | 已实现 | 渐变极光底 + 玻璃模糊层 |
+| 薄荷陶瓷 | `mint` | `skin_preview/薄荷陶瓷.html` | 已实现 | 薄荷 / 奶油 / 桃粉，浮雕感 |
+| 旧备份薄荷（无正式名） | `mint-clay` | 无 | 已废弃 | 只留在 `SKIN_ALIASES` 里做迁移，选到它会自动落到 `mint`；别再给它写 CSS 或预览 |
+
+**待实现：目前为空。** 想到新皮肤时，先在上表加一行标「待实现」，照下面两节做完浅 / 深两套并补上预览文件，再改成「已实现」。
+
+预览文件是静态视觉稿，配色抄自 `public/styles.css`，不会跟着代码自动变。以后改了某套皮肤的实际配色，记得同步改对应预览文件 `<style>` 里用「皮肤名 · id · …」开头那一段，别整页重写。
+
 ## 皮肤是怎么工作的
 
 - 皮肤 = 一套 CSS 变量。`html[data-skin="<id>"]` 定义形状（`--radius`、`--radius-lg`、`--border-width`、`--brand-radius`），`html[data-skin="<id>"][data-theme="light|dark"]` 定义颜色。
