@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-mode="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -31,7 +31,10 @@ a { color: inherit; text-decoration: none; }
 .preview-banner {
   margin: 0;
   padding: 8px 16px;
-  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
   font-size: 13px;
   letter-spacing: 0.04em;
   font-weight: 600;
@@ -39,6 +42,20 @@ a { color: inherit; text-decoration: none; }
   position: sticky;
   top: 0;
 }
+.mode-toggle {
+  appearance: none;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 2px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  opacity: 0.85;
+}
+.mode-toggle:hover { opacity: 1; }
 .nav-check { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .app {
   display: flex;
@@ -390,7 +407,9 @@ a { color: inherit; text-decoration: none; }
     scroll-behavior: auto !important;
   }
 }
-/* 赛博终端 · cyber · 深色：冷黑底 + 电光青，直角细边 + CRT 扫描线 + 微光 */
+
+/* ===== 赛博终端 · cyber · 暗色（默认） ===== */
+
 body {
   color: #e3e6f0;
   background: #090a12;
@@ -398,32 +417,33 @@ body {
 .preview-banner {
   color: #4fd6e8;
   background: #10101c;
-  border-bottom: 1px solid #1c1d31;
+  border-bottom: 1px solid #16172a;
 }
 .sidebar {
   background: #0f0f1a;
-  border-right: 1px solid #1c1d31;
+  border-right: 1px solid #16172a;
 }
 .brand-mark {
   background: #00bdd4;
   color: #04141a;
   border-radius: 0;
-  box-shadow: 0 0 14px rgba(0, 189, 212, 0.5);
+  
+    box-shadow: 0 0 14px rgba(0,189,212,0.5);
 }
 .brand-version { color: #7c8298; }
 .new-chat {
   color: #04141a;
   background: #00bdd4;
-  background-image: repeating-linear-gradient(180deg, #0000002b 0 1px, transparent 1px 3px);
-  border: 1px solid #2c2e4a;
   border-radius: 0;
-  box-shadow: 0 0 14px rgba(0, 189, 212, 0.4);
+    border: 1px solid #2c2e4a;
+    box-shadow: 0 0 14px rgba(0,189,212,0.4);
 }
 .search, .workspace {
   background: #10101c;
-  border: 1px solid #2c2e4a;
+  border: 1px solid #1c1d31;
   border-radius: 0;
   color: #e3e6f0;
+  
 }
 .search input::placeholder, #input::placeholder { color: #7c8298; }
 .session-item { color: #e3e6f0; border-radius: 0; }
@@ -431,31 +451,33 @@ body {
 .session-item.active {
   background: #0d2531;
   color: #7ff0ff;
-  box-shadow: 0 0 0 1px rgba(0, 189, 212, 0.42), 0 0 16px rgba(0, 189, 212, 0.26);
+    box-shadow: 0 0 0 1px rgba(0,189,212,0.42), 0 0 16px rgba(0,189,212,0.26);
 }
-.session-item.active .t { color: #7ff0ff; }
-.session-item.active .m { color: #4fb6c6; }
+.session-item.active .t, .session-item.active .m { color: #7ff0ff; }
 .session-action { color: #7c8298; }
-.topbar { border-bottom: 1px solid #1c1d31; }
+.topbar { border-bottom: 1px solid #16172a; }
 .bubble {
   background: #10101c;
   color: #e3e6f0;
   border: 1px solid #1c1d31;
   border-radius: 0;
+  
 }
 .msg.assistant .body .markdown { color: #e3e6f0; }
-.action { color: #4fd6e8; border-radius: 0; }
+.action { color: #00697a; border-radius: 0; }
 .proc, .tool, .result-card, .turn-card {
   background: #10101c;
   border: 1px solid #1c1d31;
   border-radius: 0;
+  
 }
 .proc-head, .tool-head, .turn-pill { color: #c6cad8; border-radius: 0; }
 .turn-status { color: #35e0a1; }
 .composer {
   background: #10101c;
-  border: 1px solid #2c2e4a;
+  border: 1px solid #1c1d31;
   border-radius: 0;
+  
 }
 .attach-chip, .chip {
   background: #141423;
@@ -466,14 +488,107 @@ body {
 .send {
   background: #00bdd4;
   color: #04141a;
+  
   border-radius: 0;
-  box-shadow: 0 0 0 1px rgba(0, 189, 212, 0.42), 0 0 16px rgba(0, 189, 212, 0.3);
+    box-shadow: 0 0 0 1px rgba(0,189,212,0.42), 0 0 16px rgba(0,189,212,0.3);
 }
+.new-chat { background-image: repeating-linear-gradient(180deg, #0000002b 0 1px, transparent 1px 3px); }
+.msg.assistant .body .markdown { color: #7ff0ff; }
+
+
+/* ===== 赛博终端 · cyber · 明色（点顶部按钮切换） ===== */
+
+html[data-mode="light"] body {
+  color: #0a1220;
+  background: #c2cee3;
+}
+html[data-mode="light"] .preview-banner {
+  color: #0a1220;
+  background: #d3dded;
+  border-bottom: 1px solid #dfe5f0;
+}
+html[data-mode="light"] .sidebar {
+  background: #d3dded;
+  border-right: 1px solid #dfe5f0;
+}
+html[data-mode="light"] .brand-mark {
+  background: #00bdd4;
+  color: #04141a;
+  border-radius: 0;
+  
+    box-shadow: 0 0 14px rgba(0,189,212,0.5);
+}
+html[data-mode="light"] .brand-version { color: #46566f; }
+html[data-mode="light"] .new-chat {
+  color: #04141a;
+  background: #00bdd4;
+  border-radius: 0;
+    border: 1px solid #3f5175;
+    box-shadow: 0 0 14px rgba(0,189,212,0.4);
+}
+html[data-mode="light"] .search, html[data-mode="light"] .workspace {
+  background: #ffffff;
+  border: 1px solid #c7d2e4;
+  border-radius: 0;
+  color: #0a1220;
+  
+}
+html[data-mode="light"] .search input::placeholder, html[data-mode="light"] #input::placeholder { color: #7e8ba6; }
+html[data-mode="light"] .session-item { color: #0a1220; border-radius: 0; }
+html[data-mode="light"] .session-item .m, html[data-mode="light"] .ws-sub, html[data-mode="light"] .msg-meta, html[data-mode="light"] .proc-state, html[data-mode="light"] .result-info, html[data-mode="light"] .composer-hint, html[data-mode="light"] .tool-arg, html[data-mode="light"] .turn-file-dir { color: #46566f; }
+html[data-mode="light"] .session-item.active {
+  background: #0b1220;
+  color: #7ff0ff;
+    box-shadow: 0 0 0 1px rgba(0,189,212,0.42), 0 0 16px rgba(0,189,212,0.26);
+}
+html[data-mode="light"] .session-item.active .t, html[data-mode="light"] .session-item.active .m { color: #7ff0ff; }
+html[data-mode="light"] .session-action { color: #46566f; }
+html[data-mode="light"] .topbar { border-bottom: 1px solid #dfe5f0; }
+html[data-mode="light"] .bubble {
+  background: #0b1220;
+  color: #e3f7ff;
+  border: 1px solid #c7d2e4;
+  border-radius: 0;
+  
+}
+html[data-mode="light"] .msg.assistant .body .markdown { color: #0a1220; }
+html[data-mode="light"] .action { color: #00697a; border-radius: 0; }
+html[data-mode="light"] .proc, html[data-mode="light"] .tool, html[data-mode="light"] .result-card, html[data-mode="light"] .turn-card {
+  background: #ffffff;
+  border: 1px solid #dfe5f0;
+  border-radius: 0;
+  
+}
+html[data-mode="light"] .proc-head, html[data-mode="light"] .tool-head, html[data-mode="light"] .turn-pill { color: #22304a; border-radius: 0; }
+html[data-mode="light"] .turn-status { color: #067a52; }
+html[data-mode="light"] .composer {
+  background: #ffffff;
+  border: 1px solid #c7d2e4;
+  border-radius: 0;
+  
+}
+html[data-mode="light"] .attach-chip, html[data-mode="light"] .chip {
+  background: #e6ecf6;
+  border: 1px solid #c7d2e4;
+  border-radius: 0;
+  color: #22304a;
+}
+html[data-mode="light"] .send {
+  background: #00bdd4;
+  color: #04141a;
+  
+  border-radius: 0;
+    box-shadow: 0 0 0 1px rgba(0,189,212,0.42), 0 0 16px rgba(0,189,212,0.3);
+}
+html[data-mode="light"] .new-chat { background-image: repeating-linear-gradient(180deg, #0000002b 0 1px, transparent 1px 3px); }
   </style>
 </head>
 <body>
 
-<p class="preview-banner">赛博终端（cyber）· 静态预览 · 示例内容</p>
+<div class="preview-banner">
+  <span>赛博终端（cyber）· 静态预览 · 示例内容</span>
+  <button type="button" class="mode-toggle" id="modeToggle">切到明色</button>
+</div>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
   <defs>
@@ -735,7 +850,7 @@ body {
         </div>
       </div>
       <div class="composer-hint">
-        <span id="hintText">赛博终端（cyber）· 静态预览 · 示例内容 · 按钮仅作示意，不会发送</span>
+        <span id="hintText">静态预览 · 示例内容 · 按钮仅作示意，不会发送</span>
         <span class="hint-right" id="statusHint">未连接会话或模型</span>
       </div>
     </div>
@@ -746,5 +861,19 @@ body {
 <div class="toasts" id="toasts" hidden></div>
 <input type="file" id="fileInput" multiple hidden>
 
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var btn = document.getElementById('modeToggle');
+      function setMode(mode) {
+        root.dataset.mode = mode;
+        btn.textContent = mode === 'dark' ? '切到明色' : '切到暗色';
+      }
+      setMode('dark');
+      btn.addEventListener('click', function () {
+        setMode(root.dataset.mode === 'dark' ? 'light' : 'dark');
+      });
+    })();
+  </script>
 </body>
 </html>

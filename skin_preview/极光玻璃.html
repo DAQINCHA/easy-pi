@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-mode="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -31,7 +31,10 @@ a { color: inherit; text-decoration: none; }
 .preview-banner {
   margin: 0;
   padding: 8px 16px;
-  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
   font-size: 13px;
   letter-spacing: 0.04em;
   font-weight: 600;
@@ -39,6 +42,20 @@ a { color: inherit; text-decoration: none; }
   position: sticky;
   top: 0;
 }
+.mode-toggle {
+  appearance: none;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 2px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  opacity: 0.85;
+}
+.mode-toggle:hover { opacity: 1; }
 .nav-check { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .app {
   display: flex;
@@ -391,104 +408,206 @@ a { color: inherit; text-decoration: none; }
   }
 }
 
+/* ===== 极光玻璃 · aurora · 暗色（默认） ===== */
 
-/* A · 极光玻璃：静态层叠渐变，不做动态模糊；backdrop-filter 仅用于气泡/输入器/激活会话，并提供实色回退 */
 body {
   color: #e8eefc;
-  background-color: #07101f;
-  background-image:
-    radial-gradient(ellipse 70% 50% at 12% 8%, rgba(40, 210, 200, 0.28) 0%, transparent 55%),
-    radial-gradient(ellipse 55% 60% at 88% 18%, rgba(140, 80, 230, 0.32) 0%, transparent 58%),
-    radial-gradient(ellipse 50% 45% at 70% 88%, rgba(50, 120, 230, 0.22) 0%, transparent 60%),
-    radial-gradient(ellipse 40% 40% at 30% 70%, rgba(30, 200, 170, 0.16) 0%, transparent 55%),
+  background: radial-gradient(ellipse 70% 50% at 12% 8%, rgba(40,210,200,0.28) 0%, transparent 55%),
+    radial-gradient(ellipse 55% 60% at 88% 18%, rgba(140,80,230,0.32) 0%, transparent 58%),
+    radial-gradient(ellipse 50% 45% at 70% 88%, rgba(50,120,230,0.22) 0%, transparent 60%),
+    radial-gradient(ellipse 40% 40% at 30% 70%, rgba(30,200,170,0.16) 0%, transparent 55%),
     linear-gradient(180deg, #081222 0%, #0a1630 48%, #07101c 100%);
-  background-attachment: fixed;
 }
 .preview-banner {
   color: #b7c6e8;
-  background: rgba(6, 12, 24, 0.82);
-  border-bottom: 1px solid rgba(140, 180, 230, 0.18);
+  background: rgba(6,12,24,0.82);
+  border-bottom: 1px solid rgba(140,180,230,0.12);
 }
 .sidebar {
-  background: rgba(7, 14, 28, 0.88);
-  border-right: 1px solid rgba(120, 170, 230, 0.16);
+  background: rgba(7,14,28,0.88);
+  border-right: 1px solid rgba(140,180,230,0.12);
 }
 .brand-mark {
-  background: rgba(60, 200, 210, 0.18);
+  background: rgba(60,200,210,0.18);
   color: #7eecf3;
-  border: 1px solid rgba(126, 236, 243, 0.35);
-  border-radius: 10px;
+  border-radius: 38.5%;
+    border: 1px solid rgba(126,236,243,0.35);
+  
 }
-.brand-version { color: #8ea0c4; }
+.brand-version { color: #7a8bab; }
 .new-chat {
-  color: #d7f7fb;
-  background: linear-gradient(180deg, rgba(40, 120, 160, 0.45), rgba(20, 60, 110, 0.55));
-  border: 1px solid rgba(120, 220, 230, 0.35);
-  border-radius: 14px;
+  color: #072028;
+  background: linear-gradient(180deg, rgba(40,120,160,0.45), rgba(20,60,110,0.55));
+  border-radius: 12px;
+    border: 1px solid rgba(120,220,230,0.35);
+  
 }
 .search, .workspace {
-  background: rgba(12, 22, 42, 0.9);
-  border: 1px solid rgba(130, 170, 220, 0.2);
+  background: rgba(12,24,48,0.82);
+  border: 1px solid rgba(140,180,230,0.2);
   border-radius: 12px;
-  color: #d5def0;
+  color: #e8eefc;
+  
 }
-.search input::placeholder, #input::placeholder { color: #8b9bb8; }
-.session-item { color: #c9d4ea; border-radius: 12px; }
-.session-item .m, .ws-sub, .msg-meta, .proc-state, .result-info, .composer-hint, .tool-arg, .turn-file-dir { color: #93a3c4; }
+.search input::placeholder, #input::placeholder { color: #7a8bab; }
+.session-item { color: #e8eefc; border-radius: 12px; }
+.session-item .m, .ws-sub, .msg-meta, .proc-state, .result-info, .composer-hint, .tool-arg, .turn-file-dir { color: #7a8bab; }
 .session-item.active {
-  background: rgba(16, 36, 70, 0.92);
-  box-shadow: inset 0 0 0 1px rgba(110, 220, 230, 0.55);
+  background: rgba(16,36,70,0.92);
   color: #f2f7ff;
+    box-shadow: inset 0 0 0 1px rgba(110,220,230,0.55);
 }
-.session-action { color: #8ea0c4; }
-.topbar { border-bottom: 1px solid rgba(120, 170, 230, 0.12); }
+.session-item.active .t, .session-item.active .m { color: #f2f7ff; }
+.session-action { color: #7a8bab; }
+.topbar { border-bottom: 1px solid rgba(140,180,230,0.12); }
 .bubble {
-  background: rgba(12, 24, 48, 0.82);
-  border: 1px solid rgba(150, 200, 255, 0.22);
-  border-radius: 16px;
+  background: rgba(12,24,48,0.82);
   color: #f3f7ff;
+  border: 1px solid rgba(150,200,255,0.22);
+  border-radius: 16px;
+  
 }
 .msg.assistant .body .markdown { color: #f3f7ff; }
-.action { color: #b7c6e8; border-radius: 8px; }
+.action { color: #7ee8ee; border-radius: 8px; }
 .proc, .tool, .result-card, .turn-card {
-  background: rgba(10, 20, 40, 0.86);
-  border: 1px solid rgba(140, 180, 230, 0.2);
-  border-radius: 14px;
+  background: rgba(10,20,40,0.86);
+  border: 1px solid rgba(140,180,230,0.2);
+  border-radius: 12px;
+  
 }
-.proc-head, .tool-head, .turn-pill { color: #dce6fa; border-radius: 12px; }
+.proc-head, .tool-head, .turn-pill { color: #d5def0; border-radius: 12px; }
 .turn-status { color: #9ee7c8; }
 .composer {
-  background: rgba(10, 20, 40, 0.86);
-  border: 1px solid rgba(150, 200, 255, 0.22);
+  background: rgba(12,24,48,0.82);
+  border: 1px solid rgba(140,180,230,0.2);
   border-radius: 18px;
+  
 }
 .attach-chip, .chip {
-  background: rgba(16, 32, 60, 0.9);
-  border: 1px solid rgba(140, 180, 230, 0.2);
+  background: rgba(16,32,60,0.9);
+  border: 1px solid null;
   border-radius: 999px;
   color: #c9d6ee;
 }
 .send {
   background: #5ad0d8;
   color: #072028;
+  
   border-radius: 50%;
+  
 }
 @supports ((-webkit-backdrop-filter: blur(16px)) or (backdrop-filter: blur(16px))) {
-  .bubble,
-  .composer,
-  .session-item.active,
-  .result-card {
-    background: rgba(14, 28, 56, 0.46);
+  .bubble, .composer, .session-item.active, .result-card {
+    background: rgba(14,28,56,0.46);
     -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
   }
 }
 
+
+/* ===== 极光玻璃 · aurora · 明色（点顶部按钮切换） ===== */
+
+html[data-mode="light"] body {
+  color: #172236;
+  background: radial-gradient(ellipse 70% 50% at 12% 8%, rgba(40,200,190,0.2) 0%, transparent 55%),
+    radial-gradient(ellipse 55% 60% at 88% 18%, rgba(140,110,235,0.16) 0%, transparent 58%),
+    radial-gradient(ellipse 50% 45% at 70% 88%, rgba(70,140,235,0.14) 0%, transparent 60%),
+    radial-gradient(ellipse 40% 40% at 30% 70%, rgba(40,190,175,0.12) 0%, transparent 55%),
+    linear-gradient(180deg, #f7fbff 0%, #eef4fd 48%, #e9f1fb 100%);
+}
+html[data-mode="light"] .preview-banner {
+  color: #0c3f45;
+  background: rgba(255,255,255,0.86);
+  border-bottom: 1px solid rgba(60,115,160,0.16);
+}
+html[data-mode="light"] .sidebar {
+  background: rgba(250,253,255,0.72);
+  border-right: 1px solid rgba(60,115,160,0.16);
+}
+html[data-mode="light"] .brand-mark {
+  background: rgba(60,200,210,0.16);
+  color: #0d7a86;
+  border-radius: 38.5%;
+    border: 1px solid rgba(60,150,175,0.42);
+  
+}
+html[data-mode="light"] .brand-version { color: #6a7b95; }
+html[data-mode="light"] .new-chat {
+  color: #f5fdff;
+  background: linear-gradient(180deg, rgba(255,255,255,0.9), rgba(222,242,248,0.92));
+  border-radius: 12px;
+    border: 1px solid rgba(60,150,175,0.42);
+  
+}
+html[data-mode="light"] .search, html[data-mode="light"] .workspace {
+  background: rgba(255,255,255,0.86);
+  border: 1px solid rgba(60,115,160,0.24);
+  border-radius: 12px;
+  color: #172236;
+  
+}
+html[data-mode="light"] .search input::placeholder, html[data-mode="light"] #input::placeholder { color: #6a7b95; }
+html[data-mode="light"] .session-item { color: #172236; border-radius: 12px; }
+html[data-mode="light"] .session-item .m, html[data-mode="light"] .ws-sub, html[data-mode="light"] .msg-meta, html[data-mode="light"] .proc-state, html[data-mode="light"] .result-info, html[data-mode="light"] .composer-hint, html[data-mode="light"] .tool-arg, html[data-mode="light"] .turn-file-dir { color: #6a7b95; }
+html[data-mode="light"] .session-item.active {
+  background: rgba(13,122,134,0.14);
+  color: #0c3f45;
+    box-shadow: inset 0 0 0 1px rgba(13,122,134,0.45);
+}
+html[data-mode="light"] .session-item.active .t, html[data-mode="light"] .session-item.active .m { color: #0c3f45; }
+html[data-mode="light"] .session-action { color: #6a7b95; }
+html[data-mode="light"] .topbar { border-bottom: 1px solid rgba(60,115,160,0.16); }
+html[data-mode="light"] .bubble {
+  background: rgba(255,255,255,0.86);
+  color: #172236;
+  border: 1px solid rgba(60,115,160,0.24);
+  border-radius: 16px;
+  
+}
+html[data-mode="light"] .msg.assistant .body .markdown { color: #172236; }
+html[data-mode="light"] .action { color: #0d7a86; border-radius: 8px; }
+html[data-mode="light"] .proc, html[data-mode="light"] .tool, html[data-mode="light"] .result-card, html[data-mode="light"] .turn-card {
+  background: rgba(255,255,255,0.8);
+  border: 1px solid rgba(60,115,160,0.24);
+  border-radius: 12px;
+  
+}
+html[data-mode="light"] .proc-head, html[data-mode="light"] .tool-head, html[data-mode="light"] .turn-pill { color: #2c4a63; border-radius: 12px; }
+html[data-mode="light"] .turn-status { color: #1f7a5c; }
+html[data-mode="light"] .composer {
+  background: rgba(255,255,255,0.86);
+  border: 1px solid rgba(60,115,160,0.24);
+  border-radius: 18px;
+  
+}
+html[data-mode="light"] .attach-chip, html[data-mode="light"] .chip {
+  background: rgba(255,255,255,0.86);
+  border: 1px solid null;
+  border-radius: 999px;
+  color: #172236;
+}
+html[data-mode="light"] .send {
+  background: #0d7a86;
+  color: #f5fdff;
+  
+  border-radius: 50%;
+  
+}
+@supports ((-webkit-backdrop-filter: blur(16px)) or (backdrop-filter: blur(16px))) {
+html[data-mode="light"] .bubble, html[data-mode="light"] .composer, html[data-mode="light"] .session-item.active, html[data-mode="light"] .result-card {
+    background: rgba(255,255,255,0.55);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+  }
+}
   </style>
 </head>
 <body>
 
-<p class="preview-banner">极光玻璃（aurora）· 静态预览 · 示例内容</p>
+<div class="preview-banner">
+  <span>极光玻璃（aurora）· 静态预览 · 示例内容</span>
+  <button type="button" class="mode-toggle" id="modeToggle">切到明色</button>
+</div>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
   <defs>
@@ -750,7 +869,7 @@ body {
         </div>
       </div>
       <div class="composer-hint">
-        <span id="hintText">极光玻璃（aurora）· 静态预览 · 示例内容 · 按钮仅作示意，不会发送</span>
+        <span id="hintText">静态预览 · 示例内容 · 按钮仅作示意，不会发送</span>
         <span class="hint-right" id="statusHint">未连接会话或模型</span>
       </div>
     </div>
@@ -761,5 +880,19 @@ body {
 <div class="toasts" id="toasts" hidden></div>
 <input type="file" id="fileInput" multiple hidden>
 
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var btn = document.getElementById('modeToggle');
+      function setMode(mode) {
+        root.dataset.mode = mode;
+        btn.textContent = mode === 'dark' ? '切到明色' : '切到暗色';
+      }
+      setMode('dark');
+      btn.addEventListener('click', function () {
+        setMode(root.dataset.mode === 'dark' ? 'light' : 'dark');
+      });
+    })();
+  </script>
 </body>
 </html>

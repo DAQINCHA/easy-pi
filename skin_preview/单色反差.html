@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-mode="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -31,7 +31,10 @@ a { color: inherit; text-decoration: none; }
 .preview-banner {
   margin: 0;
   padding: 8px 16px;
-  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
   font-size: 13px;
   letter-spacing: 0.04em;
   font-weight: 600;
@@ -39,6 +42,20 @@ a { color: inherit; text-decoration: none; }
   position: sticky;
   top: 0;
 }
+.mode-toggle {
+  appearance: none;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 2px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  opacity: 0.85;
+}
+.mode-toggle:hover { opacity: 1; }
 .nav-check { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .app {
   display: flex;
@@ -390,7 +407,9 @@ a { color: inherit; text-decoration: none; }
     scroll-behavior: auto !important;
   }
 }
-/* 单色反差 · classic · 深色：纯黑白 + 柠黄点缀，直角 + 白线 + 硬投影 */
+
+/* ===== 单色反差 · classic · 暗色（默认） ===== */
+
 body {
   color: #ffffff;
   background: #000000;
@@ -407,22 +426,24 @@ body {
 .brand-mark {
   background: #ffe600;
   color: #000000;
-  border: 0;
   border-radius: 0;
+  
+    box-shadow: 2px 2px 0 #333333;
 }
 .brand-version { color: #e0e0e0; }
 .new-chat {
   color: #000000;
   background: #ffe600;
-  border: 1px solid #ffffff;
   border-radius: 0;
-  box-shadow: 2px 2px 0 #333333;
+    border: 1px solid #ffffff;
+    box-shadow: 2px 2px 0 #333333;
 }
 .search, .workspace {
   background: #000000;
   border: 1px solid #ffffff;
   border-radius: 0;
   color: #ffffff;
+    box-shadow: 2px 2px 0 #333333;
 }
 .search input::placeholder, #input::placeholder { color: #b0b0b0; }
 .session-item { color: #ffffff; border-radius: 0; }
@@ -430,6 +451,7 @@ body {
 .session-item.active {
   background: #ffffff;
   color: #000000;
+  
 }
 .session-item.active .t, .session-item.active .m { color: #000000; }
 .session-action { color: #e0e0e0; }
@@ -439,7 +461,7 @@ body {
   color: #000000;
   border: 1px solid #ffffff;
   border-radius: 0;
-  box-shadow: 2px 2px 0 #333333;
+    box-shadow: 2px 2px 0 #333333;
 }
 .msg.assistant .body .markdown { color: #ffffff; }
 .action { color: #ffe600; border-radius: 0; }
@@ -447,15 +469,15 @@ body {
   background: #000000;
   border: 1px solid #ffffff;
   border-radius: 0;
-  box-shadow: 2px 2px 0 #333333;
+    box-shadow: 2px 2px 0 #333333;
 }
-.proc-head, .tool-head, .turn-pill { color: #ffffff; border-radius: 0; }
+.proc-head, .tool-head, .turn-pill { color: #f0f0f0; border-radius: 0; }
 .turn-status { color: #5dff8a; }
 .composer {
   background: #000000;
   border: 1px solid #ffffff;
   border-radius: 0;
-  box-shadow: 2px 2px 0 #333333;
+    box-shadow: 2px 2px 0 #333333;
 }
 .attach-chip, .chip {
   background: #000000;
@@ -466,15 +488,106 @@ body {
 .send {
   background: #ffe600;
   color: #000000;
-  border: 1px solid #ffffff;
+    border: 1px solid #ffffff;
   border-radius: 0;
-  box-shadow: 2px 2px 0 #333333;
+    box-shadow: 2px 2px 0 #333333;
 }
+
+
+
+/* ===== 单色反差 · classic · 明色（点顶部按钮切换） ===== */
+
+html[data-mode="light"] body {
+  color: #111111;
+  background: #ffffff;
+}
+html[data-mode="light"] .preview-banner {
+  color: #111111;
+  background: #ffffff;
+  border-bottom: 1px solid #111111;
+}
+html[data-mode="light"] .sidebar {
+  background: #ffffff;
+  border-right: 1px solid #111111;
+}
+html[data-mode="light"] .brand-mark {
+  background: #ffe600;
+  color: #000000;
+  border-radius: 0;
+  
+    box-shadow: 2px 2px 0 #111111;
+}
+html[data-mode="light"] .brand-version { color: #333333; }
+html[data-mode="light"] .new-chat {
+  color: #000000;
+  background: #ffe600;
+  border-radius: 0;
+    border: 1px solid #111111;
+    box-shadow: 2px 2px 0 #111111;
+}
+html[data-mode="light"] .search, html[data-mode="light"] .workspace {
+  background: #ffffff;
+  border: 1px solid #111111;
+  border-radius: 0;
+  color: #111111;
+    box-shadow: 2px 2px 0 #111111;
+}
+html[data-mode="light"] .search input::placeholder, html[data-mode="light"] #input::placeholder { color: #5a5a5a; }
+html[data-mode="light"] .session-item { color: #111111; border-radius: 0; }
+html[data-mode="light"] .session-item .m, html[data-mode="light"] .ws-sub, html[data-mode="light"] .msg-meta, html[data-mode="light"] .proc-state, html[data-mode="light"] .result-info, html[data-mode="light"] .composer-hint, html[data-mode="light"] .tool-arg, html[data-mode="light"] .turn-file-dir { color: #333333; }
+html[data-mode="light"] .session-item.active {
+  background: #111111;
+  color: #ffffff;
+  
+}
+html[data-mode="light"] .session-item.active .t, html[data-mode="light"] .session-item.active .m { color: #ffffff; }
+html[data-mode="light"] .session-action { color: #333333; }
+html[data-mode="light"] .topbar { border-bottom: 1px solid #111111; }
+html[data-mode="light"] .bubble {
+  background: #111111;
+  color: #ffffff;
+  border: 1px solid #111111;
+  border-radius: 0;
+    box-shadow: 2px 2px 0 #111111;
+}
+html[data-mode="light"] .msg.assistant .body .markdown { color: #111111; }
+html[data-mode="light"] .action { color: #ffe600; border-radius: 0; }
+html[data-mode="light"] .proc, html[data-mode="light"] .tool, html[data-mode="light"] .result-card, html[data-mode="light"] .turn-card {
+  background: #ffffff;
+  border: 1px solid #111111;
+  border-radius: 0;
+    box-shadow: 2px 2px 0 #111111;
+}
+html[data-mode="light"] .proc-head, html[data-mode="light"] .tool-head, html[data-mode="light"] .turn-pill { color: #222222; border-radius: 0; }
+html[data-mode="light"] .turn-status { color: #0a7a32; }
+html[data-mode="light"] .composer {
+  background: #ffffff;
+  border: 1px solid #111111;
+  border-radius: 0;
+    box-shadow: 2px 2px 0 #111111;
+}
+html[data-mode="light"] .attach-chip, html[data-mode="light"] .chip {
+  background: #ffffff;
+  border: 1px solid #111111;
+  border-radius: 0;
+  color: #222222;
+}
+html[data-mode="light"] .send {
+  background: #ffe600;
+  color: #000000;
+    border: 1px solid #111111;
+  border-radius: 0;
+    box-shadow: 2px 2px 0 #111111;
+}
+
   </style>
 </head>
 <body>
 
-<p class="preview-banner">单色反差（classic）· 静态预览 · 示例内容</p>
+<div class="preview-banner">
+  <span>单色反差（classic）· 静态预览 · 示例内容</span>
+  <button type="button" class="mode-toggle" id="modeToggle">切到明色</button>
+</div>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
   <defs>
@@ -736,7 +849,7 @@ body {
         </div>
       </div>
       <div class="composer-hint">
-        <span id="hintText">单色反差（classic）· 静态预览 · 示例内容 · 按钮仅作示意，不会发送</span>
+        <span id="hintText">静态预览 · 示例内容 · 按钮仅作示意，不会发送</span>
         <span class="hint-right" id="statusHint">未连接会话或模型</span>
       </div>
     </div>
@@ -747,5 +860,19 @@ body {
 <div class="toasts" id="toasts" hidden></div>
 <input type="file" id="fileInput" multiple hidden>
 
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var btn = document.getElementById('modeToggle');
+      function setMode(mode) {
+        root.dataset.mode = mode;
+        btn.textContent = mode === 'dark' ? '切到明色' : '切到暗色';
+      }
+      setMode('dark');
+      btn.addEventListener('click', function () {
+        setMode(root.dataset.mode === 'dark' ? 'light' : 'dark');
+      });
+    })();
+  </script>
 </body>
 </html>
