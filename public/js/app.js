@@ -4790,7 +4790,19 @@ function openMenu(anchor, items, options) {
   };
 }
 
-function openModelMenu(anchor) {
+async function openModelMenu(anchor) {
+  if (state.dormant && !(state.models && state.models.length)) {
+    openMenu(
+      anchor,
+      [
+        { label: "选择模型", labelOnly: true },
+        { label: "正在读取可用模型…", labelOnly: true },
+      ],
+      { align: "left", preferUp: true },
+    );
+    const ok = await ensureLiveSession();
+    if (!ok || el.menuLayer.hidden || state.menuAnchor !== anchor) return;
+  }
   const models = state.models || [];
   const items = [{ label: "选择模型", labelOnly: true }];
   for (const model of models) {
@@ -4946,7 +4958,19 @@ function openContextMenu(anchor) {
   );
 }
 
-function openThinkMenu(anchor) {
+async function openThinkMenu(anchor) {
+  if (state.dormant && (!state.thinkingLevels || state.thinkingLevels.length <= 1)) {
+    openMenu(
+      anchor,
+      [
+        { label: "思考深度", labelOnly: true },
+        { label: "正在读取思考深度…", labelOnly: true },
+      ],
+      { align: "left", preferUp: true },
+    );
+    const ok = await ensureLiveSession();
+    if (!ok || el.menuLayer.hidden || state.menuAnchor !== anchor) return;
+  }
   const levels = state.thinkingLevels && state.thinkingLevels.length ? state.thinkingLevels : ["off"];
   const items = [{ label: "思考深度", labelOnly: true }];
   for (const level of levels) {
