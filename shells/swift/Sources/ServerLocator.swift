@@ -83,14 +83,32 @@ enum NodeLocator {
         where fileManager.isExecutableFile(atPath: path) {
             return path
         }
-        // nvm 装的 node：取版本号最大的一个。
-        let nvmRoot = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".nvm/versions/node")
-        if let versions = try? fileManager.contentsOfDirectory(atPath: nvmRoot.path) {
-            let sorted = versions.sorted { $0.compare($1, options: .numeric) == .orderedAscending }
-            for version in sorted.reversed() {
-                let path = nvmRoot.appendingPathComponent(version).appendingPathComponent("bin/node").path
-                if fileManager.isExecutableFile(atPath: path) { return path }
-            }
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        // volta / asdf 的入口是固定软链
+        for path in [".volta/bin/node", ".asdf/shims/node"] {
+            let full = home.appendingPathComponent(path).path
+            if fileManager.isExecutableFile(atPath: full) { return full }
+        }
+        // 版本管理器的安装目录：取版本号最大的一个。
+        let versionRoots: [(URL, String)] = [
+            (home.appendingPathComponent(".nvm/versions/node"), "bin/node"),
+            (home.appendingPathComponent(".local/share/fnm/node-versions"), "installation/bin/node"),
+            (home.appendingPathComponent(".local/share/mise/installs/node"), "bin/node"),
+        ]
+        for (root, suffix) in versionRoots {
+            if let path = newestVersionNode(root: root, suffix: suffix) { return path }
+        }
+        return nil
+    }
+
+    /// 在 `<root>/<version>/<suffix>` 这种结构里找版本号最大、且确实可执行的那个 node。
+    private static func newestVersionNode(root: URL, suffix: String) -> String? {
+        let fileManager = FileManager.default
+        guard let versions = try? fileManager.contentsOfDirectory(atPath: root.path) else { return nil }
+        let sorted = versions.sorted { $0.compare($1, options: .numeric) == .orderedAscending }
+        for version in sorted.reversed() {
+            let path = root.appendingPathComponent(version).appendingPathComponent(suffix).path
+            if fileManager.isExecutableFile(atPath: path) { return path }
         }
         return nil
     }

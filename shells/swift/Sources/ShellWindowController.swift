@@ -357,6 +357,16 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
 
     // MARK: - WKNavigationDelegate
 
+    /// 是否是本应用自己的地址（scheme / host / port 全对上）。
+    private func isAppURL(_ url: URL) -> Bool {
+        guard let appURL,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return false }
+        return scheme == appURL.scheme?.lowercased()
+            && url.host == appURL.host
+            && url.port == appURL.port
+    }
+
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
@@ -379,21 +389,27 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
             return
         }
 
-        // 双保险：只放行跳回 pi 服务自身的导航，scheme（http/https）、host、port 都要和 appURL 一致。
+        // 双保险：主窗口只放行跳回 pi 服务自身的导航，scheme（http/https）、host、port 都要和 appURL 一致。
         // 拖文件到空白处时 WebKit 会拿 file:// 当主框架导航，这里连它一起拦掉，避免白屏顶掉界面。
         // appURL 为 nil 理论上不会发生（load(_:) 总在 webView.load 之前赋值），也按拦截处理。
-        guard let appURL,
-              let url = navigationAction.request.url,
+        guard let url = navigationAction.request.url,
               let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              scheme == appURL.scheme?.lowercased(),
-              url.host == appURL.host,
-              url.port == appURL.port else {
+              scheme == "http" || scheme == "https" else {
             NSLog("[easy-pi-shell] 已拦截跳出服务地址的导航：%@", navigationAction.request.url?.absoluteString ?? "")
             decisionHandler(.cancel)
             return
         }
-        decisionHandler(.allow)
+        if isAppURL(url) {
+            decisionHandler(.allow)
+            return
+        }
+        // 外站 http/https：用户主动点链接时交给系统默认浏览器，WebView 不跳走；
+        // 页面自己发起的跳转 / 重定向仍直接拦掉。
+        if navigationAction.navigationType == .linkActivated {
+            NSWorkspace.shared.open(url)
+        }
+        NSLog("[easy-pi-shell] 已在内部拦截外站导航：%@", url.absoluteString)
+        decisionHandler(.cancel)
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -427,6 +443,27 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
     }
 
     // MARK: - WKUIDelegate
+
+    /// `target="_blank"` / window.open 的新窗口请求。
+    /// 外站 http/https 交给系统默认浏览器（NSWorkspace），返回 nil 表示不在壳里开新窗口；
+    /// file:// 等其它协议一律不处理，保持原有的严格拦截。
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        guard let url = navigationAction.request.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            NSLog("[easy-pi-shell] 已拦截新窗口请求：%@", navigationAction.request.url?.absoluteString ?? "")
+            return nil
+        }
+        if !isAppURL(url) {
+            NSWorkspace.shared.open(url)
+        }
+        return nil
+    }
 
     /// 网页里的 `<input type=file>`（附件回形针）点了要弹「打开」面板。
     /// 不实现这个方法，点击就完全没反应；必须回调 completionHandler，

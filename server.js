@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PiBridge, buildEnv } from "./lib/pi-bridge.js";
+import { PiBridge, PROCESS_GROUPS, buildEnv, signalChild } from "./lib/pi-bridge.js";
 import { listSessionPage, isSessionFile, sessionsDir, sessionRoot, messageText, visibleSessionTitle } from "./lib/sessions.js";
 import { exportSessionFile, resolveSessionFile, searchWorkspaceSessions } from "./lib/history.js";
 import {
@@ -239,13 +239,22 @@ function readArchive() {
   return readRecordFile(ARCHIVE_FILE, LEGACY_ARCHIVE_FILE);
 }
 
-function writeArchive(map) {
+/** 同目录临时文件 -> 0o600 -> rename 原子替换，避免写到一半把 JSON 弄坏。 */
+function writeRecordFile(file, map, label) {
+  const tmp = join(dirname(file), "." + basename(file) + "-" + process.pid + "-" + Date.now() + ".tmp");
   try {
-    mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-    writeFileSync(ARCHIVE_FILE, JSON.stringify(map, null, 2), "utf8");
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(tmp, JSON.stringify(map, null, 2), { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, file);
   } catch (error) {
-    log("archive write failed:", error.message);
+    try { unlinkSync(tmp); } catch { /* ignore */ }
+    log(label + " write failed:", error.message);
   }
+}
+
+function writeArchive(map) {
+  writeRecordFile(ARCHIVE_FILE, map, "archive");
 }
 
 function readPinned() {
@@ -253,12 +262,7 @@ function readPinned() {
 }
 
 function writePinned(map) {
-  try {
-    mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-    writeFileSync(PINNED_FILE, JSON.stringify(map, null, 2), "utf8");
-  } catch (error) {
-    log("pinned write failed:", error.message);
-  }
+  writeRecordFile(PINNED_FILE, map, "pinned");
 }
 
 function rememberSessionExtras(files) {
@@ -585,6 +589,8 @@ function generateTitle(userText, assistantText, cwd = workspace) {
         cwd,
         env: buildEnv(),
         stdio: ["ignore", "pipe", "ignore"],
+        // 和 PiBridge 一致：独立进程组，退出时能把孙进程一起收掉。
+        detached: PROCESS_GROUPS,
       });
     } catch {
       resolveTitle("");
@@ -604,11 +610,7 @@ function generateTitle(userText, assistantText, cwd = workspace) {
       resolveTitle(value);
     };
     job.timer = setTimeout(() => {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        /* ignore */
-      }
+      signalChild(child, "SIGTERM");
       done("");
     }, 25000);
     job.timer.unref?.();
@@ -785,7 +787,6 @@ function pinMap() {
 }
 
 async function handleSessionSearch(req, res, body) {
-  if (!isTrustedOrigin(req)) return json(res, 403, { error: "untrusted origin", code: "origin" });
   if (!workspace) return json(res, 400, { error: "请先选择工作目录" });
   try {
     const result = await searchWorkspaceSessions(workspace, body && body.q, {
@@ -1024,10 +1025,6 @@ async function migrateToNewSession(bridge, { previousKey, previousId, sessionFil
 }
 
 async function handleSessionBranch(req, res, body) {
-
-  if (req.headers.origin && !isTrustedOrigin(req)) {
-    return json(res, 403, { error: "untrusted origin", code: "origin" });
-  }
   if (!workspace) return json(res, 400, { error: "请先选择工作目录" });
   const mode = body && body.mode;
   const file = body && body.file;
@@ -1302,6 +1299,29 @@ async function handleFileRequest(req, res, url) {
   return undefined;
 }
 
+/**
+ * 所有 POST /api/* 的统一关口：同源才收；带 body 时只收 JSON。
+ * 浏览器跨站「简单请求」会带 text/plain、application/x-www-form-urlencoded、
+ * multipart/form-data，这类请求不触发预检，所以必须在入口直接拒掉，不能靠 CORS。
+ * 本地 curl 不带 Origin、请求体为空时都不受影响。
+ */
+function rejectUnsafePost(req, res, pathname) {
+  if (!isTrustedOrigin(req)) {
+    json(res, 403, { error: "untrusted origin", code: "origin" });
+    return true;
+  }
+  if (pathname === "/api/upload") return false;
+  const length = Number(req.headers["content-length"]);
+  const hasBody = (Number.isFinite(length) && length > 0) || Boolean(req.headers["transfer-encoding"]);
+  if (!hasBody) return false;
+  const type = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+  if (type !== "application/json") {
+    json(res, 415, { error: "unsupported content type", code: "content_type" });
+    return true;
+  }
+  return false;
+}
+
 async function handleApi(req, res, url) {
   const path = url.pathname;
 
@@ -1398,8 +1418,9 @@ async function handleApi(req, res, url) {
 
   if (req.method !== "POST") return json(res, 404, { error: "not found" });
 
+  if (rejectUnsafePost(req, res, path)) return undefined;
+
   if (path === "/api/upload") {
-    if (!isTrustedOrigin(req)) return json(res, 403, { error: "untrusted origin", code: "origin" });
     const filename = parseFilenameHeader(req.headers["x-filename"]);
     let raw;
     try {
@@ -1423,7 +1444,6 @@ async function handleApi(req, res, url) {
   }
 
   if (path === "/api/uploads/cleanup") {
-    if (!isTrustedOrigin(req)) return json(res, 403, { error: "untrusted origin", code: "origin" });
     const result = runUploadCleanup("manual");
     return json(res, 200, { ...result, ok: !result.aborted });
   }

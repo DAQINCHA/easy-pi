@@ -88,7 +88,7 @@ npm run check
 - 双击 `启动 easy-pi-webui.command`：关掉那个终端窗口、按 `Ctrl + C`、或终端断开导致的 HUP 都会触发清理；脚本只向自己记录的那个服务进程转发信号，不会按端口杀进程、不会误杀别的 pi 或 node。
 - 退出时会停止接收新请求、关掉 SSE、回收所有 pi 子进程和自动命名子进程（先 TERM，必要时 KILL，有超时兜底），确认退出后才结束。重复发信号不会重复清理。
 - **不会**因为关闭标签页、刷新页面就杀掉正在跑的任务；断页继续和 15 分钟闲置回收保持原样。
-- 限制：`SIGKILL`、系统崩溃、断电无法捕获；没有设计进程组，因此不保证 pi 自己派生的任意孙进程全部被回收；也不会去碰你独立开的命令行 pi。
+- 限制：`SIGKILL`、系统崩溃、断电无法捕获；只清本应用自己拉起的进程组，不会去碰你独立开的命令行 pi。
 
 ## 注意
 
@@ -96,7 +96,7 @@ npm run check
 - 侧栏只列当前工作目录的会话，默认显示最近 80 个，底部可以点「加载更早的会话」继续往前翻；当前/上次打开的会话即使掉出这 80 条也会留在列表里。用左下角的目录卡片切换工作目录，切走的目录里正在跑的会话会留在后台。
 - 系统目录选择框目前只在 macOS 可用；Windows / Linux 可以在选目录弹窗里直接输入路径。
 - 保存配置文件失败时会明确提示「目录已切换但没记住」，旧配置不会被覆盖或损坏；重启后需要重新选择。
-- 还没做：项目文件浏览、Git 面板、导出 HTML。不会根据命令输出猜测「已生成某个文件」；只有确实存在、且操作系统允许这个服务进程读取的文件才能预览或下载（只读，不会改动这些文件）——相对路径从当前工作目录算，绝对路径可以是工作目录之外的任意可读文件。**新上传**仍然只写到本机状态目录的 `uploads/` 子目录（切工作区也一样），不会往工作目录或系统其它位置写文件。
+- 还没做：项目文件浏览、Git 面板。不会根据命令输出猜测「已生成某个文件」；只有确实存在、且操作系统允许这个服务进程读取的文件才能预览或下载（只读，不会改动这些文件）——相对路径从当前工作目录算，绝对路径可以是工作目录之外的任意可读文件。**新上传**仍然只写到本机状态目录的 `uploads/` 子目录（切工作区也一样），不会往工作目录或系统其它位置写文件。
 
 ## 上传文件清理
 
@@ -141,11 +141,14 @@ Service Worker 只在**安全上下文**里工作：`http://127.0.0.1:30142`、`
 
 ```
 easy-pi/
-├── server.js            HTTP + SSE 服务
+├── server.js            HTTP + SSE 服务（入口）
 ├── lib/
-│   ├── pi-bridge.js     pi 子进程、JSONL 分帧、事件回放
+│   ├── pi-bridge.js     pi 子进程、独立进程组回收、JSONL 分帧、事件回放
 │   ├── sessions.js      会话文件索引与标题提取
+│   ├── history.js       历史搜索与会话导出（Markdown / 离线网页）
+│   ├── tree-nav.js      分支树导航、内部命令与指纹校验
 │   ├── static.js        静态文件服务
+│   ├── state-dir.js     状态目录解析（默认 ~/.easy-pi）
 │   └── files.js         上传、预览与下载的路径校验，以及未被引用的上传清理
 ├── public/
 │   ├── index.html
@@ -156,7 +159,12 @@ easy-pi/
 │   ├── styles.css       设计变量与组件样式
 │   └── js/
 │       ├── app.js       会话、流式渲染、菜单、弹窗
-│       └── markdown.js  无依赖 Markdown 渲染 + 轻量高亮
+│       ├── markdown.js  无依赖 Markdown 渲染 + 轻量高亮
+│       └── task-status.js  对话底部的一句话任务状态
+├── extensions/          pi 扩展（分支树导航命令）
+├── tests/               node --test 用例
+├── shells/swift/        macOS 桌面壳（系统自带 swiftc 直接编译）
+├── package.json         只有 scripts，零依赖
 └── 启动 easy-pi-webui.command
 ```
 
@@ -209,7 +217,7 @@ open "shells/swift/build/Easy-Pi.app"
 
 不设也行：程序会从 `.app` 所在位置往上找项目根（`shells/swift/build/` 往上两级就是 `easy-pi/` 本身），找不到就弹一次目录选择框，选完记进 UserDefaults（`easyPiWebUIServerDirectory`）。
 
-node 的查找顺序：`PI_NODE` → `/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`/opt/local/bin` → `~/.nvm/versions/node/*/bin`（取版本号最大的）。
+node 的查找顺序：`PI_NODE` → `/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`/opt/local/bin` → `~/.volta/bin`、`~/.asdf/shims` → `~/.nvm/versions/node/*/bin`、`~/.local/share/fnm/node-versions/*/installation/bin`、`~/.local/share/mise/installs/node/*/bin`（版本管理器的目录都取版本号最大的那个）。
 
 ### 窗口外观
 
