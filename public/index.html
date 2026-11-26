@@ -51,7 +51,8 @@
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5z"/><path d="M14 3v5h5"/></symbol>
     <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4l10-10a2.8 2.8 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-4.5-4.5L7 20"/></symbol>
-        <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="M8 12.5l7.5-7.5a3.2 3.2 0 114.5 4.5L9.8 19.7a4.5 4.5 0 01-6.4-6.4L14 2.7"/></symbol>
+        <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3M9 21h6"/></symbol>
+    <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="M8 12.5l7.5-7.5a3.2 3.2 0 114.5 4.5L9.8 19.7a4.5 4.5 0 01-6.4-6.4L14 2.7"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
     <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z"/></symbol>
@@ -144,6 +145,7 @@
             <button data-suggest="看看最近有哪些改动，有没有遗留问题">检查最近的改动</button>
             <button data-suggest="帮我写一个脚本，">写一个小脚本</button>
             <button data-suggest="解释一下这段代码：">解释一段代码</button>
+            <button type="button" class="suggest-manage" data-manage-templates>管理常用</button>
           </div>
           <button class="btn primary" id="emptyPickBtn" type="button" hidden>选择工作目录</button>
         </div>
@@ -203,6 +205,9 @@
             </button>
           </div>
           <div class="composer-right">
+            <button class="icon-btn voice" id="voiceBtn" title="语音输入" aria-label="语音输入" aria-pressed="false" hidden>
+              <svg><use href="#i-mic"/></svg>
+            </button>
             <button class="icon-btn" id="attachBtn" title="添加图片或文件">
               <svg><use href="#i-paperclip"/></svg>
             </button>

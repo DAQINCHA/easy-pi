@@ -35,6 +35,7 @@ import { createBridgePool } from "./lib/bridge-pool.js";
 import { createAutoTitle } from "./lib/auto-title.js";
 import { createBranchService } from "./lib/branch-service.js";
 import { buildDormantSnapshot } from "./lib/dormant.js";
+import { deleteTemplate, listTemplates, resetTemplates, saveTemplate } from "./lib/templates.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = join(HERE, "public");
@@ -242,6 +243,7 @@ const SAFE_WITHOUT_WORKSPACE = new Set([
   "/api/session-events",
   "/api/workspace",
   "/api/workspace/pick",
+  "/api/templates",
 ]);
 
 function archiveMap() {
@@ -451,6 +453,10 @@ async function handleApi(req, res, url) {
     return handleSessionExport(req, res, url);
   }
 
+  if (req.method === "GET" && path === "/api/templates") {
+    return json(res, 200, listTemplates(workspace));
+  }
+
   if (req.method === "GET" && path === "/api/session-events") {
     res.writeHead(200, {
       "content-type": "text/event-stream; charset=utf-8",
@@ -547,6 +553,18 @@ async function handleApi(req, res, url) {
   if (path === "/api/uploads/cleanup") {
     const result = runUploadCleanup("manual");
     return json(res, 200, { ...result, ok: !result.aborted });
+  }
+
+  if (path === "/api/templates") {
+    const action = String((body && body.action) || "");
+    try {
+      if (action === "save") return json(res, 200, saveTemplate(workspace, body));
+      if (action === "delete") return json(res, 200, deleteTemplate(workspace, body));
+      if (action === "reset") return json(res, 200, resetTemplates(workspace, body));
+      return json(res, 400, { error: "不支持的模板操作", code: "bad_action" });
+    } catch (error) {
+      return json(res, error.status || 400, { error: error.message || "模板操作失败", code: error.code || "template_failed" });
+    }
   }
 
   if (path === "/api/sessions/search") {

@@ -889,6 +889,18 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .icon-btn.on { background: var(--accent); color: var(--accent-fg); }
 .icon-btn.on:hover { background: var(--accent); color: var(--accent-fg); }
 .icon-btn svg { width: 17px; height: 17px; }
+.icon-btn.voice.listening {
+  background: var(--accent);
+  color: var(--accent-fg);
+  animation: voice-pulse 1.4s ease-in-out infinite;
+}
+@keyframes voice-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+  50% { box-shadow: 0 0 0 5px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .icon-btn.voice.listening { animation: none; }
+}
 
 /* 顶栏「…」：形状和侧栏会话行右侧的 .session-action.more 一致（同一个图标、
    同一个圆角来源），但命中区和对比度按顶栏单独放大：30×30、静止就用 --text-2，
@@ -1079,6 +1091,12 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   font-size: 12.5px;
   transition: background .16s var(--ease), border-color .16s var(--ease), color .16s var(--ease), transform .2s var(--ease-spring);
 }
+.suggestions .suggest-manage {
+  border-style: dashed;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+}
 .suggestions button:hover {
   background: var(--bg-elev-2);
   border-color: var(--border-strong);
@@ -1243,6 +1261,36 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .action svg { width: 13px; height: 13px; }
 .action:disabled { color: var(--text-disabled); border-color: var(--text-disabled); box-shadow: none; cursor: not-allowed; }
 .action:disabled:hover { background: var(--paper); color: var(--text-disabled); }
+
+/* 同一提问的历史版本切换器：只改 leaf，不发消息，所以做得比操作按钮更轻。 */
+.branch-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text-3);
+  font-size: 11px;
+}
+.branch-step {
+  width: 18px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius);
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+}
+.branch-step:hover:not(:disabled) { background: var(--bg-hover); color: var(--accent-fg); }
+.branch-step:disabled { color: var(--text-disabled); cursor: default; }
+.branch-count {
+  min-width: 36px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
 
 /* --------------------------- markdown ----------------------------- */
 
@@ -2267,6 +2315,59 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 }
 .field:focus { border-color: var(--accent); }
 textarea.field { height: auto; min-height: 110px; padding: 9px 11px; resize: vertical; line-height: 1.6; }
+
+/* 常用任务管理弹窗 */
+.tpl-manage { display: flex; flex-direction: column; gap: 14px; }
+.tpl-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto; }
+.tpl-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev-2);
+}
+.tpl-main { flex: 1; min-width: 0; }
+.tpl-main b { font-size: 13px; color: var(--text-1); }
+.tpl-main p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tpl-scope {
+  margin-left: 8px;
+  padding: 0 5px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius);
+  font-size: 10px;
+  color: var(--text-4);
+}
+.tpl-op {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--text-2);
+  font-size: 12px;
+}
+.tpl-op:hover { background: var(--bg-hover); color: var(--accent-fg); }
+.tpl-op.danger:hover { background: var(--red); color: var(--on-danger); border-color: var(--red); }
+.tpl-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--border-soft);
+  padding-top: 12px;
+}
+.tpl-scope-pick { display: flex; gap: 14px; font-size: 12.5px; color: var(--text-2); }
+.tpl-scope-pick label { display: inline-flex; align-items: center; gap: 5px; }
+.tpl-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.tpl-empty { margin: 0; color: var(--text-4); font-size: 12.5px; }
 
 .recent-list { display: flex; flex-direction: column; gap: 2px; }
 .recent-row { position: relative; }

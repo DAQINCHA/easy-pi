@@ -42,6 +42,7 @@ const el = {
   pendingEditText: $("pendingEditText"),
   pendingEditCancel: $("pendingEditCancel"),
   attachBtn: $("attachBtn"),
+  voiceBtn: $("voiceBtn"),
   fileInput: $("fileInput"),
   sendBtn: $("sendBtn"),
   modelChip: $("modelChip"),
@@ -74,6 +75,11 @@ const state = {
   file: null,
   // 只读打开的休眠会话：还没有拉起 pi 进程，发消息 / 改设置前再唤醒。
   dormant: false,
+  // 每个有多版本的分支点：{ 用户消息 entryId: { index, total, leaves } }。
+  branchMap: {},
+  // 空对话里的常用任务卡片（服务端返回，默认 4 条）。
+  templates: [],
+  templatesCustomized: false,
   workspace: "",
   needsWorkspace: false,
   workspaceError: "",
@@ -1071,6 +1077,8 @@ async function resetToWorkspace(data) {
   state.file = null;
   state.workspace = data.workspace || state.workspace;
   state.piVersion = data.piVersion || state.piVersion;
+  // 常用任务按工作区分开存，换目录后重新拉一份。
+  loadTemplates();
   state.messages = [];
   state.models = [];
   state.commands = [];
@@ -1857,6 +1865,26 @@ function attachmentHtml(files, key) {
   return html;
 }
 
+/** 「‹ 1 / 2 ›」版本切换器。刻意不用 data-act，避免和消息操作按钮混在一起。 */
+function branchSwitchHtml(info, locked) {
+  if (!info || !Array.isArray(info.leaves) || info.leaves.length < 2) return "";
+  const total = info.leaves.length;
+  const index = Math.max(1, Math.min(total, Number(info.index) || 1));
+  const prev = info.leaves[index - 2] || "";
+  const next = info.leaves[index] || "";
+  const prevAttr = prev && !locked ? "" : " disabled";
+  const nextAttr = next && !locked ? "" : " disabled";
+  return (
+    '<span class="branch-switch" role="group" aria-label="切换这条提问的历史版本">' +
+    '<button class="branch-step" type="button" data-branch-leaf="' + escapeHtml(prev) + '"' + prevAttr +
+    ' title="上一个版本" aria-label="上一个版本">‹</button>' +
+    '<span class="branch-count">' + index + " / " + total + "</span>" +
+    '<button class="branch-step" type="button" data-branch-leaf="' + escapeHtml(next) + '"' + nextAttr +
+    ' title="下一个版本" aria-label="下一个版本">›</button>' +
+    "</span>"
+  );
+}
+
 function userNode(message, index, ctx = {}) {
   const node = document.createElement("div");
   node.className = "msg user";
@@ -1910,6 +1938,7 @@ function userNode(message, index, ctx = {}) {
     footHtml += forkButton("edit-user", ctx.forkEntryId, "编辑内容", false, "把这条请求放回输入框。只有发送时才会从这里继续，原来的回答还在。取消则不会改动对话", "edit");
     footHtml += forkButton("branch-user", ctx.forkEntryId, "创建分支", false, "从这条请求之前另开一个独立会话，并把这条请求的文字和图片放入输入框，不会自动发送。原来的对话还在", "branch");
   }
+  if (ctx.branch) footHtml += branchSwitchHtml(ctx.branch, ctx.locked);
   foot.innerHTML = footHtml;
   node.appendChild(foot);
   return node;
@@ -1933,14 +1962,19 @@ function turnContext(turn, options) {
   const forkMap = forkEntryMap();
   const { lastUser, lastAssistant, lastMessage } = lastUserAndAssistant();
   const userMessage = turn.user ? turn.user.message : null;
+  const userEntryId = userMessage ? forkMap.get(userMessage) || null : null;
+  const branchInfo = userEntryId ? state.branchMap[userEntryId] || null : null;
+  const locked = isTurnLocked();
   const ownsLastAssistant = Boolean(lastAssistant) && turn.parts.some((part) => part.message === lastAssistant);
   const lastMessageIsAssistant = Boolean(lastMessage) && lastMessage.role === "assistant";
   const streaming = Boolean(opts.streaming);
   return {
     user: {
-      forkEntryId: userMessage ? forkMap.get(userMessage) || null : null,
+      forkEntryId: userEntryId,
       hasImages: userMessage ? imageBlocks(userMessage).length > 0 : false,
       isLastUser: Boolean(userMessage) && userMessage === lastUser,
+      branch: branchInfo,
+      locked,
     },
     regenEntryId: userMessage ? forkMap.get(userMessage) || null : null,
     ownsLastAssistant,
@@ -2778,6 +2812,7 @@ function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
   const file = snapshot.sessionFile || null;
   state.file = file;
   state.dormant = Boolean(snapshot.dormant);
+  state.branchMap = snapshot.branchMap && typeof snapshot.branchMap === "object" ? snapshot.branchMap : {};
   state.workspace = snapshot.workspace || state.workspace;
   state.messages = (snapshot.messages || []).filter((message) => message.role !== "system");
   state.forkMessages = snapshot.forkMessages || [];
@@ -2880,6 +2915,7 @@ function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
 }
 
 async function openSession(file) {
+  if (voiceActive) stopVoice();
   const seq = nextSessionsSeq();
   // lazy：历史会话先只读秒开，不占 SSE、不起 pi；真正要操作时再唤醒。
   const snapshot = await api("/api/session/open", { file, lazy: true });
@@ -3329,6 +3365,46 @@ async function runSessionBranch(mode, entryId, from) {
       if (data.snapshot.key !== previousKey) connectStream();
     }
     toast(branchApiError(error, data), "error");
+  } finally {
+    state.forkBusy = false;
+    setForkButtonsBusy(false);
+  }
+}
+
+/** 切到同一提问的另一个历史版本：只换 leaf，不发 prompt。 */
+async function switchBranch(leafId) {
+  if (!state.key || !leafId || state.forkBusy) return;
+  if (state.pendingEdit) {
+    toast("先取消编辑，再切换版本", "error");
+    return;
+  }
+  if (isTurnLocked()) {
+    toast("当前对话还在进行或等待确认，结束后再切换版本", "error");
+    return;
+  }
+  if (!(await ensureLiveSession())) return;
+  state.forkBusy = true;
+  setForkButtonsBusy(true);
+  const seq = nextSessionsSeq();
+  try {
+    const data = await api("/api/session/branch", {
+      key: state.key,
+      file: state.file,
+      mode: "switch",
+      targetLeafId: leafId,
+    });
+    // 切换后这一轮的改动摘要已经不适用了，别让旧卡片留在页面上。
+    state.turnFiles = new Map();
+    state.turnSummary = null;
+    state.turnSummaryOpen = false;
+    const previousKey = state.key;
+    if (data.snapshot) {
+      applySnapshot(data.snapshot, seq);
+      if (data.snapshot.key !== previousKey) connectStream();
+    }
+    toast("已切到这条提问的另一版");
+  } catch (error) {
+    toast(branchApiError(error, error && error.data), "error");
   } finally {
     state.forkBusy = false;
     setForkButtonsBusy(false);
@@ -4291,6 +4367,7 @@ async function sendMessage() {
     openWorkspacePicker();
     return;
   }
+  if (voiceActive) stopVoice();
   if (!(await ensureLiveSession())) return;
   if (state.pendingEdit) {
     await commitPendingEdit();
@@ -4550,17 +4627,34 @@ function updateSlash() {
       return !query || command.name.toLowerCase().includes(query) || (command.description || "").toLowerCase().includes(query);
     })
     .slice(0, 9);
-  if (!items.length) {
+  // 常用任务也进 / 候选：选中后只把内容放进输入框，方便继续补细节。
+  const templates = (state.templates || [])
+    .filter((item) => {
+      if (!query) return true;
+      return String(item.title || "").toLowerCase().includes(query) ||
+        String(item.prompt || "").toLowerCase().includes(query);
+    })
+    .slice(0, 4);
+  const menu = [
+    ...templates.map((item) => ({
+      label: item.title,
+      sub: String(item.prompt || "").slice(0, 60),
+      badge: "常用",
+      onClick: () => applyTemplatePrompt(item.prompt),
+    })),
+    ...items.map((command) => ({
+      label: "/" + command.name,
+      sub: command.description || "",
+      badge: command.source === "skill" ? "技能" : command.source === "prompt" ? "模板" : "扩展",
+      onClick: () => applyCommandName(command.name),
+    })),
+  ].slice(0, 9);
+  if (!menu.length) {
     if (state.slash) closeSlash();
     return;
   }
-  openMenu(el.composer, items.map((command) => ({
-    label: "/" + command.name,
-    sub: command.description || "",
-    badge: command.source === "skill" ? "技能" : command.source === "prompt" ? "模板" : "扩展",
-    onClick: () => applyCommandName(command.name),
-  })), { align: "left", preferUp: true, slash: true });
-  state.slash = { items, index: 0 };
+  openMenu(el.composer, menu, { align: "left", preferUp: true, slash: true });
+  state.slash = { items: menu, index: 0 };
   const first = el.menuLayer.querySelector(".menu-item");
   if (first) first.classList.add("active");
 }
@@ -5635,6 +5729,244 @@ function initSidebarResizer() {
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* 语音输入（浏览器原生 SpeechRecognition，零依赖）                    */
+/* ------------------------------------------------------------------ */
+
+let voiceRec = null;
+let voiceActive = false;
+let voiceBefore = "";
+let voiceAfter = "";
+
+function voiceCtor() {
+  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+}
+
+function setVoiceUi(on) {
+  voiceActive = Boolean(on);
+  if (!el.voiceBtn) return;
+  el.voiceBtn.classList.toggle("listening", voiceActive);
+  el.voiceBtn.setAttribute("aria-pressed", voiceActive ? "true" : "false");
+  el.voiceBtn.title = voiceActive ? "停止语音输入（Esc）" : "语音输入";
+}
+
+function finishVoice() {
+  voiceRec = null;
+  setVoiceUi(false);
+}
+
+function stopVoice() {
+  if (!voiceActive) return;
+  const rec = voiceRec;
+  if (!rec) {
+    finishVoice();
+    return;
+  }
+  try {
+    rec.stop();
+  } catch {
+    finishVoice();
+  }
+}
+
+function startVoice() {
+  const Ctor = voiceCtor();
+  if (!Ctor || !el.input) return;
+  const rec = new Ctor();
+  voiceRec = rec;
+  rec.lang = "zh-CN";
+  rec.continuous = false;
+  rec.interimResults = true;
+  const value = el.input.value || "";
+  const start = typeof el.input.selectionStart === "number" ? el.input.selectionStart : value.length;
+  const end = typeof el.input.selectionEnd === "number" ? el.input.selectionEnd : start;
+  // 识别结果插在光标处，前后原文保持不动。
+  voiceBefore = value.slice(0, start);
+  voiceAfter = value.slice(end);
+  rec.onresult = (event) => {
+    let transcript = "";
+    for (let i = 0; i < event.results.length; i += 1) {
+      const alt = event.results[i] && event.results[i][0];
+      if (alt && alt.transcript) transcript += alt.transcript;
+    }
+    el.input.value = voiceBefore + transcript + voiceAfter;
+    autosize();
+    updateSendState();
+    scheduleDraftSave();
+  };
+  rec.onerror = (event) => {
+    const code = event && event.error;
+    if (code === "aborted" || code === "no-speech") return;
+    toast("语音输入失败：" + (code || "未知错误"), "error");
+    finishVoice();
+  };
+  rec.onend = () => finishVoice();
+  try {
+    rec.start();
+    setVoiceUi(true);
+  } catch (error) {
+    finishVoice();
+    toast("语音输入启动失败：" + error.message, "error");
+  }
+}
+
+function setupVoice() {
+  if (!el.voiceBtn) return;
+  if (!voiceCtor()) {
+    el.voiceBtn.hidden = true;
+    return;
+  }
+  el.voiceBtn.hidden = false;
+  el.voiceBtn.addEventListener("click", () => (voiceActive ? stopVoice() : startVoice()));
+}
+
+/* ------------------------------------------------------------------ */
+/* 常用任务模板                                                        */
+/* ------------------------------------------------------------------ */
+
+function renderSuggestions() {
+  if (!el.suggestions) return;
+  const list = (state.templates || []).slice(0, 8);
+  let html = "";
+  for (const item of list) {
+    const title = item.title || item.prompt || "常用任务";
+    html +=
+      '<button type="button" data-suggest="' + escapeHtml(item.prompt || "") + '" title="' +
+      escapeHtml(item.prompt || "") + '">' + escapeHtml(title) + "</button>";
+  }
+  html += '<button type="button" class="suggest-manage" data-manage-templates>管理常用</button>';
+  el.suggestions.innerHTML = html;
+}
+
+async function loadTemplates() {
+  try {
+    const data = await api("/api/templates");
+    state.templates = Array.isArray(data.templates) ? data.templates : [];
+    state.templatesCustomized = Boolean(data.customized);
+    renderSuggestions();
+  } catch {
+    /* 后端暂时不可用：保留现有卡片 */
+  }
+}
+
+function applyTemplatePrompt(prompt) {
+  el.input.value = String(prompt || "");
+  autosize();
+  updateSendState();
+  scheduleDraftSave();
+  closeSlash();
+  el.input.focus();
+}
+
+async function submitTemplate(body, modal) {
+  try {
+    const data = await api("/api/templates", body);
+    state.templates = Array.isArray(data.templates) ? data.templates : [];
+    state.templatesCustomized = Boolean(data.customized);
+    renderSuggestions();
+    if (modal) modal.close();
+    toast(body.action === "delete" ? "已删除" : body.action === "reset" ? "已恢复默认" : "已保存");
+    openTemplateManager();
+  } catch (error) {
+    toast("保存常用任务失败：" + error.message, "error");
+  }
+}
+
+async function openTemplateManager() {
+  let data;
+  try {
+    data = await api("/api/templates");
+  } catch (error) {
+    toast("读取常用任务失败：" + error.message, "error");
+    return;
+  }
+  state.templates = Array.isArray(data.templates) ? data.templates : [];
+  state.templatesCustomized = Boolean(data.customized);
+  renderSuggestions();
+
+  const rows = state.templates
+    .map((item, index) => (
+      '<div class="tpl-row" data-tpl-index="' + index + '">' +
+      '<div class="tpl-main"><b>' + escapeHtml(item.title) + "</b>" +
+      '<span class="tpl-scope">' + (item.scope === "global" ? "全部项目" : "仅当前项目") + "</span>" +
+      "<p>" + escapeHtml(String(item.prompt || "").slice(0, 120)) + "</p></div>" +
+      '<button type="button" class="tpl-op" data-tpl-edit="' + index + '">编辑</button>' +
+      '<button type="button" class="tpl-op danger" data-tpl-del="' + index + '">删除</button>' +
+      "</div>"
+    ))
+    .join("");
+
+  const body =
+    '<div class="tpl-manage">' +
+    '<div class="tpl-list">' + (rows || '<p class="tpl-empty">还没有自定义常用任务。</p>') + "</div>" +
+    '<div class="tpl-form">' +
+    '<input class="field" id="tplTitle" maxlength="60" placeholder="短标题，例如：检查最近的改动">' +
+    '<textarea class="field" id="tplPrompt" maxlength="4000" placeholder="点选后填入输入框的完整内容（不会自动发送）"></textarea>' +
+    '<div class="tpl-scope-pick">' +
+    '<label><input type="radio" name="tplScope" value="workspace" checked> 仅当前项目</label>' +
+    '<label><input type="radio" name="tplScope" value="global"> 全部项目</label>' +
+    "</div>" +
+    '<div class="tpl-actions">' +
+    '<button type="button" class="btn" data-tpl-reset>恢复默认</button>' +
+    '<button type="button" class="btn primary" data-tpl-save>保存这条</button>' +
+    "</div></div></div>";
+
+  const modal = openModal({ title: "管理常用任务", body, actions: [{ label: "关闭" }] });
+  const card = modal.card;
+  let editing = null;
+
+  const titleNode = () => card.querySelector("#tplTitle");
+  const promptNode = () => card.querySelector("#tplPrompt");
+  const scopeNode = () => Array.from(card.querySelectorAll('input[name="tplScope"]')).find((node) => node.checked);
+  const scopeButtons = () => Array.from(card.querySelectorAll('input[name="tplScope"]'));
+
+  const fill = (item) => {
+    editing = item ? { id: item.id, scope: item.scope === "global" ? "global" : "workspace" } : null;
+    const title = titleNode();
+    const prompt = promptNode();
+    if (title) title.value = item ? item.title : "";
+    if (prompt) prompt.value = item ? item.prompt : "";
+    for (const node of scopeButtons()) node.checked = node.value === (editing ? editing.scope : "workspace");
+    const save = card.querySelector("[data-tpl-save]");
+    if (save) save.textContent = editing ? "保存修改" : "保存这条";
+  };
+
+  card.addEventListener("click", (event) => {
+    const edit = event.target.closest("[data-tpl-edit]");
+    if (edit) {
+      const item = state.templates[Number(edit.getAttribute("data-tpl-edit"))];
+      if (item) fill(item);
+      return;
+    }
+    const remove = event.target.closest("[data-tpl-del]");
+    if (remove) {
+      const item = state.templates[Number(remove.getAttribute("data-tpl-del"))];
+      if (!item) return;
+      submitTemplate(
+        { action: "delete", id: item.id, scope: item.scope === "global" ? "global" : "workspace" },
+        modal,
+      );
+      return;
+    }
+    if (event.target.closest("[data-tpl-save]")) {
+      const scope = scopeNode();
+      const payload = {
+        action: "save",
+        title: titleNode() ? titleNode().value.trim() : "",
+        prompt: promptNode() ? promptNode().value : "",
+        scope: scope ? scope.value : "workspace",
+      };
+      if (editing) payload.id = editing.id;
+      submitTemplate(payload, modal);
+      return;
+    }
+    if (event.target.closest("[data-tpl-reset]")) {
+      if (typeof window.confirm === "function" && !window.confirm("清空所有自定义常用任务，恢复默认的 4 条？")) return;
+      submitTemplate({ action: "reset" }, modal);
+    }
+  });
+}
+
 function bindEvents() {
   el.newChat.addEventListener("click", () => newSession({ resetComposer: true }).catch((error) => toast("新建失败：" + error.message, "error")));
   el.brand.addEventListener("click", (event) => {
@@ -5768,6 +6100,7 @@ function bindEvents() {
     });
   }
 
+  setupVoice();
   el.attachBtn.addEventListener("click", () => el.fileInput.click());
   el.fileInput.addEventListener("change", () => {
     addFiles(el.fileInput.files || []);
@@ -5830,6 +6163,10 @@ function bindEvents() {
   renderQueue();
 
   el.suggestions.addEventListener("click", (event) => {
+    if (event.target.closest("[data-manage-templates]")) {
+      openTemplateManager();
+      return;
+    }
     const button = event.target.closest("[data-suggest]");
     if (!button) return;
     el.input.value = button.getAttribute("data-suggest");
@@ -6006,6 +6343,16 @@ function bindEvents() {
     }
   });
 
+  // 版本切换器用独立属性 + 独立监听：不能混进 data-act，消息按钮的列表有测试在数。
+  el.messages.addEventListener("click", (event) => {
+    const step = event.target.closest("[data-branch-leaf]");
+    if (!step) return;
+    const leaf = step.getAttribute("data-branch-leaf");
+    if (!leaf || step.disabled) return;
+    event.preventDefault();
+    switchBranch(leaf);
+  });
+
   el.messages.addEventListener(
     "toggle",
     (event) => {
@@ -6114,6 +6461,11 @@ function bindEvents() {
       return;
     }
     if (event.key === "Escape") {
+      if (voiceActive) {
+        event.preventDefault();
+        stopVoice();
+        return;
+      }
       if (!el.modalLayer.hidden) return;
       if (!el.menuLayer.hidden) {
         closeMenu();
@@ -6282,6 +6634,8 @@ async function boot() {
     updateWorkspaceGate();
     renderSessions();
     updateHeader();
+    // 空对话的常用任务卡片（服务端合并默认值）。
+    loadTemplates();
 
     // 未选择工作区：不恢复、不新建会话，绝不让后端 spawn pi。
     if (state.needsWorkspace) {
