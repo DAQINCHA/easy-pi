@@ -42,7 +42,6 @@ const el = {
   pendingEditText: $("pendingEditText"),
   pendingEditCancel: $("pendingEditCancel"),
   attachBtn: $("attachBtn"),
-  voiceBtn: $("voiceBtn"),
   fileInput: $("fileInput"),
   sendBtn: $("sendBtn"),
   modelChip: $("modelChip"),
@@ -2915,7 +2914,6 @@ function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
 }
 
 async function openSession(file) {
-  if (voiceActive) stopVoice();
   const seq = nextSessionsSeq();
   // lazy：历史会话先只读秒开，不占 SSE、不起 pi；真正要操作时再唤醒。
   const snapshot = await api("/api/session/open", { file, lazy: true });
@@ -4367,7 +4365,6 @@ async function sendMessage() {
     openWorkspacePicker();
     return;
   }
-  if (voiceActive) stopVoice();
   if (!(await ensureLiveSession())) return;
   if (state.pendingEdit) {
     await commitPendingEdit();
@@ -5730,97 +5727,6 @@ function initSidebarResizer() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 语音输入（浏览器原生 SpeechRecognition，零依赖）                    */
-/* ------------------------------------------------------------------ */
-
-let voiceRec = null;
-let voiceActive = false;
-let voiceBefore = "";
-let voiceAfter = "";
-
-function voiceCtor() {
-  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
-}
-
-function setVoiceUi(on) {
-  voiceActive = Boolean(on);
-  if (!el.voiceBtn) return;
-  el.voiceBtn.classList.toggle("listening", voiceActive);
-  el.voiceBtn.setAttribute("aria-pressed", voiceActive ? "true" : "false");
-  el.voiceBtn.title = voiceActive ? "停止语音输入（Esc）" : "语音输入";
-}
-
-function finishVoice() {
-  voiceRec = null;
-  setVoiceUi(false);
-}
-
-function stopVoice() {
-  if (!voiceActive) return;
-  const rec = voiceRec;
-  if (!rec) {
-    finishVoice();
-    return;
-  }
-  try {
-    rec.stop();
-  } catch {
-    finishVoice();
-  }
-}
-
-function startVoice() {
-  const Ctor = voiceCtor();
-  if (!Ctor || !el.input) return;
-  const rec = new Ctor();
-  voiceRec = rec;
-  rec.lang = "zh-CN";
-  rec.continuous = false;
-  rec.interimResults = true;
-  const value = el.input.value || "";
-  const start = typeof el.input.selectionStart === "number" ? el.input.selectionStart : value.length;
-  const end = typeof el.input.selectionEnd === "number" ? el.input.selectionEnd : start;
-  // 识别结果插在光标处，前后原文保持不动。
-  voiceBefore = value.slice(0, start);
-  voiceAfter = value.slice(end);
-  rec.onresult = (event) => {
-    let transcript = "";
-    for (let i = 0; i < event.results.length; i += 1) {
-      const alt = event.results[i] && event.results[i][0];
-      if (alt && alt.transcript) transcript += alt.transcript;
-    }
-    el.input.value = voiceBefore + transcript + voiceAfter;
-    autosize();
-    updateSendState();
-    scheduleDraftSave();
-  };
-  rec.onerror = (event) => {
-    const code = event && event.error;
-    if (code === "aborted" || code === "no-speech") return;
-    toast("语音输入失败：" + (code || "未知错误"), "error");
-    finishVoice();
-  };
-  rec.onend = () => finishVoice();
-  try {
-    rec.start();
-    setVoiceUi(true);
-  } catch (error) {
-    finishVoice();
-    toast("语音输入启动失败：" + error.message, "error");
-  }
-}
-
-function setupVoice() {
-  if (!el.voiceBtn) return;
-  if (!voiceCtor()) {
-    el.voiceBtn.hidden = true;
-    return;
-  }
-  el.voiceBtn.hidden = false;
-  el.voiceBtn.addEventListener("click", () => (voiceActive ? stopVoice() : startVoice()));
-}
-
-/* ------------------------------------------------------------------ */
 /* 常用任务模板                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -6100,7 +6006,6 @@ function bindEvents() {
     });
   }
 
-  setupVoice();
   el.attachBtn.addEventListener("click", () => el.fileInput.click());
   el.fileInput.addEventListener("change", () => {
     addFiles(el.fileInput.files || []);
@@ -6461,11 +6366,6 @@ function bindEvents() {
       return;
     }
     if (event.key === "Escape") {
-      if (voiceActive) {
-        event.preventDefault();
-        stopVoice();
-        return;
-      }
       if (!el.modalLayer.hidden) return;
       if (!el.menuLayer.hidden) {
         closeMenu();

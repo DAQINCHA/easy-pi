@@ -889,18 +889,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .icon-btn.on { background: var(--accent); color: var(--accent-fg); }
 .icon-btn.on:hover { background: var(--accent); color: var(--accent-fg); }
 .icon-btn svg { width: 17px; height: 17px; }
-.icon-btn.voice.listening {
-  background: var(--accent);
-  color: var(--accent-fg);
-  animation: voice-pulse 1.4s ease-in-out infinite;
-}
-@keyframes voice-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
-  50% { box-shadow: 0 0 0 5px transparent; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .icon-btn.voice.listening { animation: none; }
-}
 
 /* 顶栏「…」：形状和侧栏会话行右侧的 .session-action.more 一致（同一个图标、
    同一个圆角来源），但命中区和对比度按顶栏单独放大：30×30、静止就用 --text-2，
