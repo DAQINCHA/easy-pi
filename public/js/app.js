@@ -72,6 +72,8 @@ const el = {
 const state = {
   key: null,
   file: null,
+  // 只读打开的休眠会话：还没有拉起 pi 进程，发消息 / 改设置前再唤醒。
+  dormant: false,
   workspace: "",
   needsWorkspace: false,
   workspaceError: "",
@@ -2775,6 +2777,7 @@ function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
   state.key = snapshot.key;
   const file = snapshot.sessionFile || null;
   state.file = file;
+  state.dormant = Boolean(snapshot.dormant);
   state.workspace = snapshot.workspace || state.workspace;
   state.messages = (snapshot.messages || []).filter((message) => message.role !== "system");
   state.forkMessages = snapshot.forkMessages || [];
@@ -2878,10 +2881,54 @@ function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
 
 async function openSession(file) {
   const seq = nextSessionsSeq();
-  const snapshot = await api("/api/session/open", { file });
+  // lazy：历史会话先只读秒开，不占 SSE、不起 pi；真正要操作时再唤醒。
+  const snapshot = await api("/api/session/open", { file, lazy: true });
   applySnapshot(snapshot, seq);
-  connectStream();
+  if (state.dormant) {
+    if (state.es) {
+      state.es.close();
+      state.es = null;
+    }
+    state.replaying = false;
+  } else {
+    connectStream();
+  }
   markSeen(true);
+}
+
+/**
+ * 休眠会话的第一个“真正操作”到来时，换成活进程并接上事件流。
+ * 用户已经敲的字和附件要原样保留，不能被恢复草稿覆盖。
+ */
+async function ensureLiveSession() {
+  if (!state.dormant) return true;
+  if (!state.file) return true;
+  const typed = el.input ? el.input.value : "";
+  const attachments = state.attachments.slice();
+  const pendingEdit = state.pendingEdit;
+  try {
+    const seq = nextSessionsSeq();
+    const snapshot = await api("/api/session/open", { file: state.file });
+    applySnapshot(snapshot, seq);
+    if (el.input) el.input.value = typed;
+    state.attachments = attachments;
+    renderAttachments();
+    autosize();
+    updateSendState();
+    state.pendingEdit = pendingEdit;
+    renderPendingEditHint();
+    if (state.dormant) {
+      // 服务端仍然只给了只读快照（不该发生）：至少别假装已连上。
+      toast("会话还没唤醒，请重新打开后再试", "error");
+      return false;
+    }
+    connectStream();
+    markSeen(true);
+    return true;
+  } catch (error) {
+    toast("唤醒会话失败：" + error.message, "error");
+    return false;
+  }
 }
 
 async function newSession(options = {}) {
@@ -3096,6 +3143,7 @@ async function startEdit(entryId) {
 async function commitPendingEdit() {
   const pending = state.pendingEdit;
   if (!pending) return;
+  if (!(await ensureLiveSession())) return;
   if (state.forkBusy) {
     toast("正在处理上一次操作", "error");
     return;
@@ -3236,6 +3284,7 @@ async function runSessionBranch(mode, entryId, from) {
     toast(turnLockTitle("当前对话还在进行或等待确认，结束后再试"), "error");
     return;
   }
+  if (!(await ensureLiveSession())) return;
   state.forkBusy = true;
   setForkButtonsBusy(true);
   const seq = nextSessionsSeq();
@@ -4242,6 +4291,7 @@ async function sendMessage() {
     openWorkspacePicker();
     return;
   }
+  if (!(await ensureLiveSession())) return;
   if (state.pendingEdit) {
     await commitPendingEdit();
     return;
@@ -4744,6 +4794,7 @@ async function applySavedDefaults() {
 
 async function selectModel(model) {
   if (!state.key) return;
+  if (!(await ensureLiveSession())) return;
   try {
     const result = await api("/api/command", {
       key: state.key,
@@ -4810,6 +4861,7 @@ function openThinkMenu(anchor) {
 
 async function selectThink(level) {
   if (!state.key) return;
+  if (!(await ensureLiveSession())) return;
   try {
     const result = await api("/api/command", {
       key: state.key,
@@ -5147,6 +5199,8 @@ async function saveName(name, key, current) {
   // 请求期间用户可能已经切到别的会话：文件/是否当前会话都要在 await 前定下来。
   const wasCurrent = Boolean(current) && state.key === key;
   const file = wasCurrent ? state.file : sessionFileForKey(key);
+  // 改的是当前这个只读会话：先唤醒再改名。
+  if (wasCurrent && state.dormant && !(await ensureLiveSession())) return;
   try {
     await api("/api/rename", { key, name });
     const value = rememberSessionName(file, name);
@@ -5169,6 +5223,7 @@ async function saveName(name, key, current) {
 
 async function compactSession() {
   if (!state.key) return;
+  if (!(await ensureLiveSession())) return;
   toast("正在压缩上下文…");
   try {
     const result = await api("/api/command", { key: state.key, command: { type: "compact" } });
