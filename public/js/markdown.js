@@ -197,6 +197,19 @@ const JSON_RE = /(?<key>"(?:\\.|[^"\\])*"(?=\s*:))|(?<kw>true|false|null)\b|(?<s
 
 const CSS_RE = /(?<cm>\/\*[\s\S]*?\*\/)|(?<str>"[^"]*"|'[^']*')|(?<num>#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|rem|em|%|vh|vw|s|ms)?\b)/g;
 
+const HTML_RE = /(?<cm><!--[\s\S]*?-->)|(?<str>"[^"\n]*"|'[^'\n]*')|(?<kw><\/?[a-zA-Z][\w:-]*|\/?>)|(?<num>&#?\w+;)/g;
+
+const SQL_RE = /(?<cm>--[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>'(?:''|[^'])*'|"(?:""|[^"])*")|(?<num>\b\d+(?:\.\d+)?\b)|(?<kw>\b(?:select|from|where|and|or|not|null|insert|into|values|update|set|delete|create|table|alter|drop|join|left|right|inner|outer|on|group|by|order|having|limit|offset|as|distinct|union|all|case|when|then|else|end|primary|key|foreign|references|index|view|if|exists|in|is|like|between|count|sum|avg|min|max)\b)/gi;
+
+const SWIFT_RE = /(?<cm>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>"(?:\\.|[^"\\])*")|(?<num>\b\d+(?:\.\d+)?\b)|(?<kw>\b(?:func|let|var|if|else|guard|return|for|in|while|repeat|switch|case|default|break|continue|class|struct|enum|protocol|extension|import|init|deinit|self|super|nil|true|false|try|catch|throw|throws|async|await|some|any|where|as|is|inout|public|private|internal|fileprivate|open|static|final|override|mutating|typealias|associatedtype)\b)/g;
+
+const YAML_RE = /(?<cm>#[^\n]*)|(?<str>"[^"\n]*"|'[^'\n]*')|(?<key>^[ \t-]*[A-Za-z0-9_.-]+(?=\s*:))|(?<num>\b-?\d+(?:\.\d+)?\b)|(?<kw>\b(?:true|false|null|yes|no|on|off)\b)/gmi;
+
+const GO_RE = /(?<cm>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>`[^`]*`|"(?:\\.|[^"\\])*")|(?<num>\b\d+(?:\.\d+)?\b)|(?<kw>\b(?:package|import|func|var|const|type|struct|interface|map|chan|go|defer|select|range|return|if|else|for|switch|case|default|break|continue|fallthrough|goto|nil|true|false|string|int|int64|float64|bool|byte|rune|error|make|new|len|cap|append|copy|delete|panic|recover)\b)/g;
+
+// diff 只有整行的增删和 hunk 头有意义，整行着色最直观。
+const DIFF_RE = /(?<cm>^(?:diff|index|\+\+\+|---)[^\n]*)|(?<kw>^@@[^\n]*|^\+[^\n]*|^-[^\n]*)/gm;
+
 function patternFor(lang) {
   const l = String(lang || "").toLowerCase();
   if (["js", "javascript", "ts", "typescript", "jsx", "tsx", "mjs", "node"].includes(l)) return JS_RE;
@@ -204,6 +217,12 @@ function patternFor(lang) {
   if (["bash", "sh", "shell", "zsh", "console"].includes(l)) return BASH_RE;
   if (["json", "jsonc"].includes(l)) return JSON_RE;
   if (["css", "scss", "less"].includes(l)) return CSS_RE;
+  if (["html", "htm", "xml", "svg"].includes(l)) return HTML_RE;
+  if (["sql", "mysql", "postgres", "postgresql", "sqlite"].includes(l)) return SQL_RE;
+  if (l === "swift") return SWIFT_RE;
+  if (["yaml", "yml"].includes(l)) return YAML_RE;
+  if (["go", "golang"].includes(l)) return GO_RE;
+  if (["diff", "patch"].includes(l)) return DIFF_RE;
   return null;
 }
 

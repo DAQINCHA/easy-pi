@@ -128,7 +128,7 @@
         <span class="title-text" id="sessionTitle">新对话</span>
       </div>
       <div class="topbar-right">
-        <button type="button" class="topbar-more" id="settingsBtn" title="设置" aria-label="打开设置菜单：通知、对话、明暗和皮肤" aria-haspopup="menu" aria-expanded="false">
+        <button type="button" class="topbar-more" id="settingsBtn" title="设置" aria-label="打开设置菜单：通知、提示音、对话、明暗和皮肤" aria-haspopup="menu" aria-expanded="false">
           <svg aria-hidden="true"><use href="#i-dots"/></svg>
         </button>
       </div>
@@ -165,6 +165,11 @@
           <span class="queue-hint">还没发出 · 当前任务结束后自动发送 · 悬停可插入当前任务</span>
         </div>
         <div class="queue-list" id="queueList" role="list"></div>
+      </div>
+      <div class="ctx-warn" id="ctxWarnBar" hidden>
+        <span class="ctx-warn-text">这段对话已经很长（<b id="ctxWarnPercent">80%</b>），继续聊容易变慢或遗忘前面的内容</span>
+        <button type="button" class="ctx-warn-action" id="ctxWarnCompact">一键整理</button>
+        <button type="button" class="ctx-warn-close" id="ctxWarnDismiss" title="本次先不提醒" aria-label="本次先不提醒">×</button>
       </div>
       <div class="composer" id="composer">
         <div class="attach-row" id="attachRow" hidden></div>

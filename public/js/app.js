@@ -56,6 +56,10 @@ const el = {
   queueCount: $("queueCount"),
   queueRail: $("queueRail"),
   queueList: $("queueList"),
+  ctxWarnBar: $("ctxWarnBar"),
+  ctxWarnPercent: $("ctxWarnPercent"),
+  ctxWarnCompact: $("ctxWarnCompact"),
+  ctxWarnDismiss: $("ctxWarnDismiss"),
   hintText: $("hintText"),
   statusHint: $("statusHint"),
   tokChip: $("tokChip"),
@@ -152,6 +156,9 @@ const state = {
   activity: "",
   railActive: null,
   task: createTaskState(),
+  // 上下文提醒：当前占比，以及用户这次会话点过「暂不提醒」时记下 key。
+  ctxPercent: null,
+  ctxWarnDismissedFor: "",
 };
 
 const ICON = (name) => '<svg aria-hidden="true"><use href="#i-' + name + '"/></svg>';
@@ -348,6 +355,21 @@ function visiblePromptText(value) {
   return stripImageNotes(attachment ? attachment.text : raw);
 }
 
+// 助手回复的干净 HTML：只取正文（.markdown / .bubble），
+// 不带过程卡片、工具输出和「复制 / 重新生成」按钮。
+function assistantCopyHtml(node) {
+  if (!node) return "";
+  const parts = [];
+  for (const block of node.querySelectorAll(".markdown")) {
+    if (block.innerHTML) parts.push(block.innerHTML);
+  }
+  if (!parts.length) {
+    const bubble = node.querySelector(".bubble");
+    if (bubble && bubble.innerHTML) parts.push(bubble.innerHTML);
+  }
+  return parts.join("\n").trim();
+}
+
 // 默认复制只取当前可见内容：不读隐藏的 Skill 正文、绝对路径和「展开 / 收起」按钮文案。
 function userVisibleText(node) {
   const bubble = node.querySelector(".bubble");
@@ -494,10 +516,13 @@ function sessionItemHtml(session) {
   const unread = !running && !errored && Boolean(runtime && runtime.unread);
   const label = session.name || session.title;
   const pinned = Boolean(session.pinned) && !session.archived;
+  // 当前会话正在输入的内容就在输入框里，不用再挂「草稿」标签。
+  const hasDraft = !active && Boolean(draftTextFor(session.file));
   return (
     '<div class="session-wrap' + (session.archived ? " archived" : "") + (pinned ? " pinned" : "") + (running ? " running" : "") + '">' +
     '<button class="session-item' + (active ? " active" : "") + '" data-file="' + escapeHtml(session.file) + '">' +
     '<span class="row"><span class="t">' + escapeHtml(label) + "</span>" +
+    (hasDraft ? '<span class="draft-tag" title="有未发出的草稿">草稿</span>' : "") +
     (running
       ? '<span class="session-spin" title="正在工作"></span>'
       : errored
@@ -1122,10 +1147,26 @@ function updateChips() {
   updateHeader();
 }
 
+/* 上下文超过 80% 时在输入框上方软提醒一次；这次会话点过「暂不提醒」就不再出现。
+   压缩中、压缩后（占比变成 null）或切到别的会话时都自动隐藏。 */
+function updateCtxWarning() {
+  const bar = el.ctxWarnBar;
+  if (!bar) return;
+  const percent = Number(state.ctxPercent);
+  if (!Number.isFinite(percent) || percent < 80) state.ctxWarnDismissedFor = "";
+  const dismissed = Boolean(state.key) && state.ctxWarnDismissedFor === state.key;
+  const visible = Number.isFinite(percent) && percent >= 80 && !state.compacting && !dismissed;
+  bar.hidden = !visible;
+  if (visible && el.ctxWarnPercent) el.ctxWarnPercent.textContent = Math.round(percent) + "%";
+  syncQueueOffset();
+}
+
 function updateStats() {
   updateTokenChip();
   const usage = state.stats && state.stats.contextUsage;
   if (!usage || !usage.contextWindow) {
+    state.ctxPercent = null;
+    updateCtxWarning();
     el.ctxChip.hidden = true;
     return;
   }
@@ -1133,6 +1174,8 @@ function updateStats() {
   // 压缩后 pi 在下一轮回复前报告不出占比（percent 为 null）：
   // 圆环保留但置灰、弧清空，避免看起来「直接消失」。
   if (usage.percent === null || usage.percent === undefined) {
+    state.ctxPercent = null;
+    updateCtxWarning();
     el.ctxChip.classList.add("ctx-pending");
     el.ctxChip.hidden = false;
     el.ctxText.textContent = "—";
@@ -1143,6 +1186,8 @@ function updateStats() {
   }
   el.ctxChip.classList.remove("ctx-pending");
   const percent = Math.max(0, Math.min(100, Number(usage.percent) || 0));
+  state.ctxPercent = percent;
+  updateCtxWarning();
   const label = Math.round(percent) + "%";
   // 圆环按真实占比走：之前用平方根放大，30% 会画成一半，对不上数字
   const fraction = percent / 100;
@@ -2631,10 +2676,102 @@ function addNotice(text) {
 /* session lifecycle                                                   */
 /* ------------------------------------------------------------------ */
 
+/* ---------- 输入草稿：按会话存在浏览器本地 ---------- */
+
+const DRAFT_KEY = "piwebui.drafts";
+// 还没写进磁盘的新会话共用一个临时键，聊到一半切走也不会丢。
+const DRAFT_TMP_KEY = "__new__";
+const DRAFT_LIMIT = 40;
+const DRAFT_SAVE_MS = 350;
+let draftTimer = 0;
+
+function readDrafts() {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    const data = raw ? JSON.parse(raw) : null;
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeDrafts(map) {
+  try {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+function draftKeyFor(file) {
+  return file || DRAFT_TMP_KEY;
+}
+
+function draftTextFor(file) {
+  const entry = readDrafts()[draftKeyFor(file)];
+  return entry && typeof entry.text === "string" ? entry.text : "";
+}
+
+function trimDrafts(map) {
+  const keys = Object.keys(map).sort((a, b) => (Number(map[a].at) || 0) - (Number(map[b].at) || 0));
+  while (keys.length > DRAFT_LIMIT) delete map[keys.shift()];
+  return map;
+}
+
+function saveDraftNow() {
+  // 编辑旧消息时输入框里是回填的原文，不是普通草稿。
+  if (state.pendingEdit) return;
+  const key = draftKeyFor(state.file);
+  const text = el.input ? el.input.value : "";
+  const map = readDrafts();
+  if (text) map[key] = { text, at: Date.now() };
+  else delete map[key];
+  writeDrafts(trimDrafts(map));
+}
+
+function scheduleDraftSave() {
+  if (draftTimer) return;
+  draftTimer = setTimeout(() => {
+    draftTimer = 0;
+    saveDraftNow();
+  }, DRAFT_SAVE_MS);
+}
+
+function flushDraftSave() {
+  if (draftTimer) {
+    clearTimeout(draftTimer);
+    draftTimer = 0;
+  }
+  saveDraftNow();
+}
+
+function clearDraftFor(file) {
+  const key = draftKeyFor(file);
+  const map = readDrafts();
+  if (!(key in map)) return;
+  delete map[key];
+  writeDrafts(map);
+}
+
+/** 进入某个会话时恢复它自己的草稿；没有就清空，绝不把上一个会话的话带过来。 */
+function restoreDraftFor(file) {
+  if (el.input) el.input.value = draftTextFor(file);
+  autosize();
+  updateSendState();
+}
+
+window.addEventListener("pagehide", flushDraftSave);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushDraftSave();
+});
+
 function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
   const switched = state.key !== snapshot.key;
   const workspaceChanged = Boolean(snapshot.workspace) && Boolean(state.workspace) && snapshot.workspace !== state.workspace;
   const sameSession = !switched && state.file === (snapshot.sessionFile || null);
+  // 切走之前先把当前输入落盘（用旧的 state.file 作为键）。
+  // 首次启动时还没有会话、输入框也是空的，此时不能把已有的 "__new__" 草稿删掉。
+  if (switched && (state.key || state.file || (el.input && el.input.value))) flushDraftSave();
   state.key = snapshot.key;
   const file = snapshot.sessionFile || null;
   state.file = file;
@@ -2692,6 +2829,10 @@ function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
     }
     state.pendingEdit = null;
     renderPendingEditHint();
+    restoreDraftFor(state.file);
+    // 换会话了：上下文提醒的「暂不提醒」只对上一个会话有效。
+    state.ctxWarnDismissedFor = "";
+    state.ctxPercent = null;
     dispatchTask({ type: "__session", key: snapshot.key });
     state.turnFiles = new Map();
     state.turnSummary = null;
@@ -2909,6 +3050,8 @@ function clearPendingEdit(clearComposer) {
   state.pendingEdit = null;
   if (clearComposer) {
     fillComposer("", []);
+    // 取消编辑等于清空输入框，这份草稿也就不该再冒出来。
+    clearDraftFor(state.file);
   }
   renderPendingEditHint();
 }
@@ -3024,9 +3167,12 @@ async function commitPendingEdit() {
     if (data.ok === false || data.sent === false) {
       removeOptimistic(optimistic);
       fillComposer(previousText, images);
+      saveDraftNow();
       toast(branchApiError(null, data), "error");
       return;
     }
+    clearDraftFor(state.file);
+    clearDraftFor(pending.file);
     toast("已从这条请求继续，原来的回答还在");
   } catch (error) {
     removeOptimistic(optimistic);
@@ -3040,6 +3186,7 @@ async function commitPendingEdit() {
       state.pendingEdit = null;
       renderPendingEditHint();
       fillComposer(previousText, images);
+      saveDraftNow();
       toast(branchApiError(error, data), "error");
     } else {
       el.input.value = previousText;
@@ -3048,6 +3195,7 @@ async function commitPendingEdit() {
       autosize();
       updateSendState();
       renderPendingEditHint();
+      saveDraftNow();
       toast(branchApiError(error, data), "error");
     }
   } finally {
@@ -3221,6 +3369,32 @@ async function setNotifyPref(on) {
   toast("已关闭完成通知");
 }
 
+/* ---------- 完成提示音的三档开关 ---------- */
+
+const SOUND_KEY = "piwebui.sound";
+const SOUND_MODES = ["off", "background", "always"];
+const SOUND_LABELS = { off: "关", background: "仅后台时响", always: "总是响" };
+
+// 默认「仅后台时响」：人正看着这个窗口时不打扰，切去做别的事才提醒。
+function currentSoundMode() {
+  try {
+    const value = localStorage.getItem(SOUND_KEY);
+    return SOUND_MODES.includes(value) ? value : "background";
+  } catch {
+    return "background";
+  }
+}
+
+function setSoundMode(mode) {
+  if (!SOUND_MODES.includes(mode)) return;
+  try {
+    localStorage.setItem(SOUND_KEY, mode);
+  } catch {
+    /* ignore */
+  }
+  toast(mode === "off" ? "已关闭提示音" : mode === "always" ? "每轮结束都会响" : "只在页面不在前台时响");
+}
+
 async function showDoneNotification(title, body, tag) {
   try {
     // 阶段 D 注册 SW 后优先走 SW。这里用 getRegistration 而不是 ready，
@@ -3330,6 +3504,10 @@ function scheduleDoneNotes(ctx) {
 }
 
 function playDoneSound() {
+  const mode = currentSoundMode();
+  if (mode === "off") return;
+  // background：人在看着这个窗口时不响；always：每轮成功结束都响。
+  if (mode === "background" && isViewing()) return;
   const ctx = ensureAudioContext();
   if (!ctx) return;
   if (ctx.state === "running") {
@@ -3801,9 +3979,11 @@ function renderQueue() {
   syncQueueOffset();
 }
 
-// 排队区把输入框整体顶高，"回到底部"按钮要跟着抬高，不能压在排队条目上。
+// 排队区和上下文提醒条把输入框整体顶高，「回到底部」按钮要跟着抬高。
 function syncQueueOffset() {
-  const height = el.queueRail && !el.queueRail.hidden ? el.queueRail.offsetHeight + 10 : 0;
+  const queue = el.queueRail && !el.queueRail.hidden ? el.queueRail.offsetHeight + 10 : 0;
+  const warn = el.ctxWarnBar && !el.ctxWarnBar.hidden ? el.ctxWarnBar.offsetHeight + 10 : 0;
+  const height = queue + warn;
   if (document.documentElement && document.documentElement.style) {
     document.documentElement.style.setProperty("--queue-offset", height + "px");
   }
@@ -4066,8 +4246,11 @@ async function sendMessage() {
     await commitPendingEdit();
     return;
   }
-  const text = el.input.value.trim();
+  // 先留住输入框里的原文：下面 newSession() 会切会话并按草稿恢复输入框。
+  const typedText = el.input.value;
+  const text = typedText.trim();
   if (!text && !state.attachments.length) return;
+  const startedFromNew = !state.key;
   if (!state.key) {
     try {
       await newSession();
@@ -4097,7 +4280,7 @@ async function sendMessage() {
     return;
   }
 
-  const previousText = el.input.value;
+  const previousText = typedText;
   const previousAttachments = state.attachments.slice();
   el.input.value = "";
   autosize();
@@ -4124,6 +4307,9 @@ async function sendMessage() {
     const request = api("/api/chat", body);
     if (queued) queued.pending = request;
     const data = await request;
+    // 真正发出去了：这条会话的草稿（以及新会话的临时草稿）都清掉。
+    clearDraftFor(state.file);
+    if (startedFromNew) clearDraftFor(null);
     // pi 直接把消息处理掉了（例如扩展命令），没有真正进队列，就不要继续显示成排队中。
     if (queued && data && data.disposition && data.disposition !== "queued") {
       removeLocalQueued(queued);
@@ -4136,6 +4322,10 @@ async function sendMessage() {
     renderAttachments();
     autosize();
     updateSendState();
+    // 发送失败、文字回到输入框：草稿也要在，别让人切走再回来时丢了。
+    saveDraftNow();
+    // 这句话已经属于新会话，临时键下那份旧草稿不该再冒出来。
+    if (startedFromNew && state.file) clearDraftFor(null);
     toast("发送失败：" + error.message, "error");
   }
 }
@@ -5235,11 +5425,17 @@ function openSettingsMenu(anchor) {
   }
   const mode = themePreference(document.documentElement.dataset.mode);
   const notifyOn = notifyEnabled();
+  const soundMode = currentSoundMode();
   const layout = currentSessionLayout();
   openMenu(anchor, [
     { labelOnly: true, label: "通知", icon: notifyOn ? "bell" : "bell-off" },
     { label: "开", active: notifyOn, onClick: () => void setNotifyPref(true) },
     { label: "关", active: !notifyOn, onClick: () => void setNotifyPref(false) },
+    { sep: true },
+    { labelOnly: true, label: "提示音", icon: soundMode === "off" ? "bell-off" : "bolt" },
+    { label: "关", active: soundMode === "off", onClick: () => setSoundMode("off") },
+    { label: "仅后台时响", active: soundMode === "background", onClick: () => setSoundMode("background") },
+    { label: "总是响", active: soundMode === "always", onClick: () => setSoundMode("always") },
     { sep: true },
     { labelOnly: true, label: "对话", icon: "bubble" },
     { label: "分组", active: layout === "grouped", onClick: () => applySessionLayout("grouped") },
@@ -5503,6 +5699,20 @@ function bindEvents() {
   el.ctxChip.addEventListener("click", () => openContextMenu(el.ctxChip));
   el.tokChip.addEventListener("click", () => openTokenMenu(el.tokChip));
 
+  if (el.ctxWarnCompact) {
+    el.ctxWarnCompact.addEventListener("click", () => {
+      if (el.ctxWarnBar) el.ctxWarnBar.hidden = true;
+      syncQueueOffset();
+      compactSession();
+    });
+  }
+  if (el.ctxWarnDismiss) {
+    el.ctxWarnDismiss.addEventListener("click", () => {
+      state.ctxWarnDismissedFor = state.key || "";
+      updateCtxWarning();
+    });
+  }
+
   el.attachBtn.addEventListener("click", () => el.fileInput.click());
   el.fileInput.addEventListener("change", () => {
     addFiles(el.fileInput.files || []);
@@ -5513,6 +5723,7 @@ function bindEvents() {
     autosize();
     updateSendState();
     updateSlash();
+    scheduleDraftSave();
   });
 
   el.input.addEventListener("keydown", (event) => {
@@ -5707,10 +5918,35 @@ function bindEvents() {
         text = parts.join("\n").trim();
       }
       if (text) {
-        navigator.clipboard.writeText(text).then(
-          () => toast("已复制"),
-          () => toast("复制失败", "error"),
-        );
+        const copyPlain = () =>
+          navigator.clipboard.writeText(text).then(
+            () => toast("已复制"),
+            () => toast("复制失败", "error"),
+          );
+        // 助手回复优先给富文本：粘贴到邮件 / 文档里保留标题、列表和代码块。
+        const isUser = node.classList.contains("user") || act === "copy-user-full";
+        const html = isUser ? "" : assistantCopyHtml(node);
+        const canRich =
+          Boolean(html) &&
+          typeof ClipboardItem !== "undefined" &&
+          navigator.clipboard &&
+          typeof navigator.clipboard.write === "function";
+        if (canRich) {
+          navigator.clipboard
+            .write([
+              new ClipboardItem({
+                "text/html": new Blob([html], { type: "text/html" }),
+                "text/plain": new Blob([text], { type: "text/plain" }),
+              }),
+            ])
+            .then(
+              () => toast("已复制"),
+              // 某些浏览器不支持 HTML 剪贴板：退回纯文本，别让人点了没反应。
+              () => copyPlain(),
+            );
+        } else {
+          copyPlain();
+        }
       }
     }
   });

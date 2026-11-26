@@ -627,6 +627,17 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 }
 .session-item.active .t { color: var(--text-selected); font-weight: 700; }
 .session-item.active .m { color: var(--text-selected-muted); }
+/* 草稿小标签：不写自己的 color，跟着行的前景色走（悬停时行会切到 --accent-fg）。 */
+.draft-tag {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius);
+  font-size: 10px;
+  line-height: 1.5;
+  opacity: .62;
+  white-space: nowrap;
+}
 /* 时间戳就在标题后面跟着，标题用剩下的全部宽度；悬停时让位给操作按钮。 */
 .session-item .m {
   flex: none;
@@ -1858,6 +1869,48 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 @media (hover: none) {
   .queue-act { opacity: 1; pointer-events: auto; }
 }
+
+/* 上下文过长提醒条：在输入框上方，语气尽量软，不抢排队区和工作状态的位置。 */
+.ctx-warn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-left: var(--border-width) solid var(--yellow);
+  border-radius: var(--radius);
+  background: var(--bg-elev-3);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.ctx-warn[hidden] { display: none; }
+.ctx-warn-text { flex: 1; min-width: 0; }
+.ctx-warn-text b { font-variant-numeric: tabular-nums; color: var(--yellow); }
+.ctx-warn-action,
+.ctx-warn-close {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.ctx-warn-action { padding: 3px 9px; white-space: nowrap; }
+.ctx-warn-close {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  line-height: 1;
+  font-size: 15px;
+  color: var(--text-4);
+}
+.ctx-warn-action:hover,
+.ctx-warn-close:hover { background: var(--bg-hover); color: var(--accent-fg); border-color: var(--ink); }
+.ctx-warn-action:focus-visible,
+.ctx-warn-close:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
 .composer-hint {
   max-width: var(--thread-max);
