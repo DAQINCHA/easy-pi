@@ -90,9 +90,17 @@ enum NodeLocator {
             if fileManager.isExecutableFile(atPath: full) { return full }
         }
         // 版本管理器的安装目录：取版本号最大的一个。
+        // fnm 在 macOS 上默认把版本装在「应用支持」里，另有两种旧布局。
+        let fnmMacRoot = home
+            .appendingPathComponent("Library")
+            .appendingPathComponent("Application Support")
+            .appendingPathComponent("fnm")
+            .appendingPathComponent("node-versions")
         let versionRoots: [(URL, String)] = [
             (home.appendingPathComponent(".nvm/versions/node"), "bin/node"),
+            (fnmMacRoot, "installation/bin/node"),
             (home.appendingPathComponent(".local/share/fnm/node-versions"), "installation/bin/node"),
+            (home.appendingPathComponent(".fnm/node-versions"), "installation/bin/node"),
             (home.appendingPathComponent(".local/share/mise/installs/node"), "bin/node"),
         ]
         for (root, suffix) in versionRoots {

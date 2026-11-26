@@ -1788,7 +1788,7 @@ function childAlive(child) {
 
 /** 只对本应用自己 spawn 的子进程：先给 stdin.end() 的自然退出留时间，再 TERM -> KILL。 */
 function terminateChild(child) {
-  if (!childAlive(child)) return Promise.resolve();
+  if (!child || !child.pid) return Promise.resolve();
   return new Promise((resolveTerminate) => {
     let settled = false;
     const timers = [];
@@ -1798,16 +1798,24 @@ function terminateChild(child) {
       for (const timer of timers) clearTimeout(timer);
       resolveTerminate();
     };
-    child.once("exit", done);
+    // 组长（pi）退得快、组里还有后台孙进程时，exit 事件只是「组长没了」，
+    // 退出前必须再向整个进程组补一次 TERM，否则 shutdown 会留下孤儿。
+    const sweepGroup = () => { signalChild(child, "SIGTERM"); };
+    if (!childAlive(child)) {
+      sweepGroup();
+      done();
+      return;
+    }
+    child.once("exit", () => {
+      sweepGroup();
+      done();
+    });
     timers.push(setTimeout(() => {
-      if (childAlive(child)) {
-        try { child.kill("SIGTERM"); } catch { /* ignore */ }
-      }
+      if (childAlive(child)) signalChild(child, "SIGTERM");
     }, 400));
     timers.push(setTimeout(() => {
-      if (childAlive(child)) {
-        try { child.kill("SIGKILL"); } catch { /* ignore */ }
-      }
+      // 不判断 childAlive：组长已退时，这一下清的是组里剩下的孙进程。
+      signalChild(child, "SIGKILL");
     }, 1600));
     timers.push(setTimeout(done, 2600));
   });

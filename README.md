@@ -217,7 +217,7 @@ open "shells/swift/build/Easy-Pi.app"
 
 不设也行：程序会从 `.app` 所在位置往上找项目根（`shells/swift/build/` 往上两级就是 `easy-pi/` 本身），找不到就弹一次目录选择框，选完记进 UserDefaults（`easyPiWebUIServerDirectory`）。
 
-node 的查找顺序：`PI_NODE` → `/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`/opt/local/bin` → `~/.volta/bin`、`~/.asdf/shims` → `~/.nvm/versions/node/*/bin`、`~/.local/share/fnm/node-versions/*/installation/bin`、`~/.local/share/mise/installs/node/*/bin`（版本管理器的目录都取版本号最大的那个）。
+node 的查找顺序：`PI_NODE` → `/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`/opt/local/bin` → `~/.volta/bin`、`~/.asdf/shims` → `~/.nvm/versions/node/*/bin`、`~/Library/Application Support/fnm/node-versions/*/installation/bin`、`~/.local/share/fnm/node-versions/*/installation/bin`、`~/.fnm/node-versions/*/installation/bin`、`~/.local/share/mise/installs/node/*/bin`（版本管理器的目录都取版本号最大的那个）。
 
 ### 窗口外观
 
