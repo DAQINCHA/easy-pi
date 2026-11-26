@@ -2917,10 +2917,10 @@ function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
   for (const request of snapshot.pendingUi || []) showUiDialog(request);
 }
 
-async function openSession(file) {
+async function openSession(file, { lazy = true } = {}) {
   const seq = nextSessionsSeq();
-  // lazy：历史会话先只读秒开，不占 SSE、不起 pi；真正要操作时再唤醒。
-  const snapshot = await api("/api/session/open", { file, lazy: true });
+  // 默认 lazy：侧栏翻看历史会话先只读秒开，不占 SSE、不起 pi；启动恢复首条时传 lazy: false 拉活并预热模型表。
+  const snapshot = await api("/api/session/open", { file, lazy: Boolean(lazy) });
   applySnapshot(snapshot, seq);
   if (state.dormant) {
     if (state.es) {
@@ -6585,7 +6585,9 @@ async function boot() {
         ? state.sessions.find((session) => session.file === last.file) ||
           (last.id ? state.sessions.find((session) => session.id === last.id) : null)
         : null;
-    if (existing) await openSession(existing.file);
+    // 启动恢复的首个会话直接拉活：拿到真实模型显示名、上下文占用与命令列表并预热服务端缓存；
+    // 之后在侧栏点其他历史会话仍走只读秒开，且能直接显示友好模型名。
+    if (existing) await openSession(existing.file, { lazy: false });
     else await newSession();
   } catch (error) {
     dispatchTask({ type: "__connection", status: "down" });
