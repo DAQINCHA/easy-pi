@@ -1838,6 +1838,9 @@ function setForkButtonsBusy(busy) {
     const hardBlocked = button.hasAttribute("data-fork-blocked");
     button.disabled = hardBlocked || busy || isTurnLocked() || !button.getAttribute("data-entry-id");
   }
+  for (const button of document.querySelectorAll("[data-branch-leaf]")) {
+    button.disabled = busy || isTurnLocked() || !button.getAttribute("data-branch-leaf");
+  }
 }
 
 function attachmentHtml(files, key) {
@@ -1937,7 +1940,6 @@ function userNode(message, index, ctx = {}) {
     footHtml += forkButton("edit-user", ctx.forkEntryId, "编辑内容", false, "把这条请求放回输入框。只有发送时才会从这里继续，原来的回答还在。取消则不会改动对话", "edit");
     footHtml += forkButton("branch-user", ctx.forkEntryId, "创建分支", false, "从这条请求之前另开一个独立会话，并把这条请求的文字和图片放入输入框，不会自动发送。原来的对话还在", "branch");
   }
-  if (ctx.branch) footHtml += branchSwitchHtml(ctx.branch, ctx.locked);
   foot.innerHTML = footHtml;
   node.appendChild(foot);
   return node;
@@ -1972,9 +1974,9 @@ function turnContext(turn, options) {
       forkEntryId: userEntryId,
       hasImages: userMessage ? imageBlocks(userMessage).length > 0 : false,
       isLastUser: Boolean(userMessage) && userMessage === lastUser,
-      branch: branchInfo,
-      locked,
     },
+    branch: branchInfo,
+    locked,
     regenEntryId: userMessage ? forkMap.get(userMessage) || null : null,
     ownsLastAssistant,
     lastMessageIsAssistant,
@@ -2049,15 +2051,17 @@ function turnNodes(turn, ctx) {
     }
     if (replyImages.length && position === imageAt) html += imagesHtml(replyImages);
     if (position === footAt) {
+      const branchHtml = ctx.branch && !ctx.streaming ? branchSwitchHtml(ctx.branch, ctx.locked) : "";
       // 纯过程的一轮没有正文，就不放一个点了没反应的「复制」。
-      let footHtml = hasText ? '<button class="action" type="button" data-act="copy-bot" aria-label="复制内容">' + ICON("copy") + "复制内容</button>" : "";
+      let footHtml = branchHtml;
+      footHtml += hasText ? '<button class="action" type="button" data-act="copy-bot" aria-label="复制内容">' + ICON("copy") + "复制内容</button>" : "";
       if (ctx.regenEntryId && !ctx.streaming) {
         footHtml += forkButton("retry-bot", ctx.regenEntryId, "重新生成", false, "在同一会话里按原来的请求重新生成。原来的回答还在。重新生成会重新执行任务；已修改文件不会自动回滚", "refresh");
       }
       if (ctx.canClone && ctx.regenEntryId) {
         footHtml += forkButton("clone-bot", ctx.regenEntryId, "创建分支", false, "复制当前完整对话（含最后回复）到一个新的独立会话。输入框是空的，不会自动发送。原来的对话还在", "branch");
       }
-      if (footHtml) html += '<div class="msg-foot">' + footHtml + "</div>";
+      if (footHtml) html += '<div class="msg-foot' + (branchHtml ? " has-branch" : "") + '">' + footHtml + "</div>";
     }
     html += "</div>";
     node.innerHTML = html;
@@ -3332,6 +3336,8 @@ async function runSessionBranch(mode, entryId, from) {
       from,
     });
     const previousKey = state.key;
+    // 先释放 forkBusy 再重绘，避免新渲染出来的 ‹ / › 按钮被锁成 disabled。
+    state.forkBusy = false;
     if (data.snapshot) {
       applySnapshot(data.snapshot, seq);
       if (data.snapshot.key !== previousKey) connectStream();
@@ -3397,6 +3403,8 @@ async function switchBranch(leafId) {
     state.turnSummary = null;
     state.turnSummaryOpen = false;
     const previousKey = state.key;
+    // 先释放 forkBusy 再重绘，避免新渲染出来的 ‹ / › 按钮被锁成 disabled。
+    state.forkBusy = false;
     if (data.snapshot) {
       applySnapshot(data.snapshot, seq);
       if (data.snapshot.key !== previousKey) connectStream();

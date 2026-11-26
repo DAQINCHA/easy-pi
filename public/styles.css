@@ -1230,6 +1230,18 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 }
 .msg.assistant:hover .msg-foot { opacity: 1; }
 .msg.user:hover .msg-foot { opacity: 1; justify-content: flex-end; }
+/* 有历史版本切换器时：‹ 1 / 2 › 常驻显示在回复下方，其余操作按钮依然悬停再淡入。 */
+.msg-foot.has-branch { opacity: 1; }
+.msg-foot.has-branch .action {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .15s var(--ease);
+}
+.msg.assistant:hover .msg-foot.has-branch .action,
+.msg.assistant:focus-within .msg-foot.has-branch .action {
+  opacity: 1;
+  pointer-events: auto;
+}
 /* 工作提示紧跟在下面时，收起上一条消息预留的悬停按钮高度。
    那 22px（含 6px 上边距）是给鼠标悬停看操作按钮的，pi 还在跑时按钮用不上，
    却会把「正在处理你的请求」顶得离上方的折叠工具栏很远；有没有正文时又不一样，
