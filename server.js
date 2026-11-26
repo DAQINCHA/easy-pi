@@ -764,14 +764,13 @@ async function handleApi(req, res, url) {
     return branchService.handleFork(req, res, body);
   }
 
-  // 每轮结束后前端要拿到最新的 entryId（新用户消息会产生新 entry），
+  // 每轮结束后前端要拿到最新的 entryId 和历史版本映射，
   // 又不值得为此拉整份快照，单独给一个轻量入口。
   if (path === "/api/fork-messages") {
     const bridge = await pool.ensureBridge(body.key);
     const response = await pool.command(bridge, { type: "get_fork_messages" });
-    return json(res, 200, {
-      forkMessages: (response.data?.messages || []).map((item) => ({ entryId: item.entryId, text: item.text })),
-    });
+    const { forkMessages, branchMap } = await pool.forkAndBranch(bridge, response.data?.messages || []);
+    return json(res, 200, { forkMessages, branchMap });
   }
 
   if (path === "/api/chat") {

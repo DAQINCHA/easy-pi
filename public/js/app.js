@@ -3073,12 +3073,13 @@ async function resync() {
   }
 }
 
-// 每轮结束后取最新的可编辑消息（新用户消息会有新 entryId），再重绘按钮。
+// 每轮结束后取最新的可编辑消息和历史版本映射（新用户消息会有新 entryId），再重绘按钮。
 async function refreshForkMessages() {
   if (!state.key) return;
   try {
     const data = await api("/api/fork-messages", { key: state.key });
     state.forkMessages = data.forkMessages || [];
+    if (data.branchMap && typeof data.branchMap === "object") state.branchMap = data.branchMap;
   } catch {
     /* 用旧的 forkMessages 也重绘，保证摘要/按钮状态一致 */
   }
