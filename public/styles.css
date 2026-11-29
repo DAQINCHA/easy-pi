@@ -927,8 +927,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 54px;
-  padding: 0 14px 0 20px;
+  height: auto;
+  min-height: calc(54px + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) max(14px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left));
   border-bottom: var(--border-width) solid var(--ink);
   background: var(--bg-chat);
   position: relative;
@@ -2651,6 +2652,8 @@ body.resizing .sidebar { transition: none; }
     box-shadow: var(--shadow-drawer);
     z-index: 60;
     border-top: var(--border-width) solid var(--ink);
+    padding-top: max(14px, env(safe-area-inset-top));
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
   }
   .app.sidebar-animating .sidebar {
     visibility: visible;
@@ -2678,7 +2681,7 @@ body.resizing .sidebar { transition: none; }
 }
 
 @media (max-width: 520px) {
-  .topbar { padding-left: 8px; }
+  .topbar { padding-left: max(8px, env(safe-area-inset-left)); }
   .working { padding-left: 0; }
   .turn-status { padding-left: 0; }
   .composer-hint { display: none; }
