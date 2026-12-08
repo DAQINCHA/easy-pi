@@ -60,8 +60,8 @@ describe("mobile PWA UI specification compliance", () => {
     assert.notEqual(printIdx, -1, "missing @media print isolation block");
     const mobileBlock = CSS.slice(mobileIdx, printIdx);
 
-    // 6.2.1 & 6.2.2 固定实色贴边顶栏 + 禁用毛玻璃 + 锁死在 top: 0
-    assert.match(mobileBlock, /\.app\s*\{[^}]*position:\s*fixed;[^}]*top:\s*0;/);
+    // 6.2.1 & 6.2.2 固定实色贴边顶栏 + 禁用毛玻璃 + .app GPU transform 同步视口
+    assert.match(mobileBlock, /\.app\s*\{[^}]*position:\s*fixed;[^}]*top:\s*0;[^}]*transform:\s*translate3d\(0,\s*var\(--vv-top,\s*0px\),\s*0\)/);
     assert.match(mobileBlock, /\.topbar[\s\S]*position:\s*fixed/);
     assert.match(mobileBlock, /top:\s*0;\s*left:\s*0;\s*right:\s*0/);
     assert.match(mobileBlock, /border-radius:\s*0/);
@@ -72,6 +72,7 @@ describe("mobile PWA UI specification compliance", () => {
     assert.match(mobileBlock, /html\[data-skin="mint"\] \.topbar/);
     assert.match(mobileBlock, /html\[data-skin="aurora"\] \.topbar/);
     assert.match(mobileBlock, /html\[data-skin="mint"\] \.sidebar[\s\S]*border-radius:\s*0;[\s\S]*background:\s*var\(--topbar-bg/);
+    assert.doesNotMatch(mobileBlock, /\.sidebar \.workspace\s*\{[^}]*background:\s*transparent/);
     assert.match(mobileBlock, /\.app\.sidebar-dragging \.sidebar/);
     assert.match(mobileBlock, /html\.kb-open \.empty\s*\{\s*display:\s*none;/);
     assert.match(mobileBlock, /html\.kb-open \.composer-shell/);

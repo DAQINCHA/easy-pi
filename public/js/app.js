@@ -6288,6 +6288,7 @@ async function openTemplateManager() {
 
 function bindEvents() {
   const startNewChat = () => {
+    if (window.innerWidth <= 900 && document.activeElement === el.input) el.input.blur();
     if (window.innerWidth <= 900 && el.app.classList.contains("sidebar-open")) {
       el.app.classList.remove("sidebar-open");
       beginSidebarToggle();
@@ -6816,7 +6817,6 @@ function bindEvents() {
   // 用当前屏幕方向的未弹键盘基线高度 baseHeight 判断键盘开关，把顶栏/对话流/输入框稳稳锁在可视区。
   if (window.visualViewport) {
     const root = document.documentElement;
-    let resetScrollRaf = 0;
     let baseOrientation = window.innerWidth > window.innerHeight ? "land" : "port";
     let baseHeight = Math.max(window.innerHeight || 0, window.visualViewport.height || 0);
     const syncVisualViewport = () => {
@@ -6838,18 +6838,15 @@ function bindEvents() {
         const heightDrop = baseHeight - vvHeight;
         const kbOpen = heightDrop > 100 || (inputFocused && heightDrop > 40);
         root.style.setProperty("--vvh", vvHeight + "px");
+        root.style.setProperty("--vv-top", vvTop + "px");
         if (root.classList) root.classList.toggle("kb-open", kbOpen);
-        if ((vvTop > 0 || window.scrollY > 0) && typeof window.scrollTo === "function") {
+        // 键盘收起后若残留文档滚动再归零；键盘动画期间不强行 scrollTo(0, 0) 与 iOS 抢视口。
+        if (!kbOpen && vvTop === 0 && window.scrollY > 0 && typeof window.scrollTo === "function") {
           window.scrollTo(0, 0);
-          if (!resetScrollRaf) {
-            resetScrollRaf = requestAnimationFrame(() => {
-              resetScrollRaf = 0;
-              window.scrollTo(0, 0);
-            });
-          }
         }
       } else {
         root.style.removeProperty("--vvh");
+        root.style.removeProperty("--vv-top");
         if (root.classList) root.classList.remove("kb-open");
       }
       autosize();

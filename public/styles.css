@@ -4717,7 +4717,8 @@ html[data-skin="cyber"] .turn-file { padding: 10px 16px; }
     overscroll-behavior: none;
   }
 
-  /* 锁在 top: 0 + visualViewport 高度：顶栏全程纹丝不动，不因 iOS offsetTop 延迟掉到半屏。 */
+  /* 锁在可视视口：.app 用 GPU transform 跟随 visualViewport.offsetTop，
+     同时作为 .topbar / .sidebar / .scrim 的固定定位包含块，顶栏不再脱离跳动。 */
   .app {
     position: fixed;
     top: 0;
@@ -4725,6 +4726,7 @@ html[data-skin="cyber"] .turn-file { padding: 10px 16px; }
     right: 0;
     width: 100%;
     height: var(--vvh, 100dvh);
+    transform: translate3d(0, var(--vv-top, 0px), 0);
     border-top: 0;
     overflow: hidden;
   }
@@ -4732,11 +4734,11 @@ html[data-skin="cyber"] .turn-file { padding: 10px 16px; }
   .sidebar,
   .scrim {
     top: 0;
-    height: var(--vvh, 100dvh);
-    bottom: auto;
+    bottom: 0;
+    height: auto;
   }
 
-  /* 手机端抽屉去大圆角、与状态栏同色一体，避免多块异色卡片割裂（全皮肤统一） */
+  /* 手机端抽屉去大圆角、底色与状态栏统一，保留原有工作区按钮等所有控件样式 */
   .sidebar,
   html[data-skin="sea-salt"] .sidebar,
   html[data-skin="mint"] .sidebar,
@@ -4744,23 +4746,6 @@ html[data-skin="cyber"] .turn-file { padding: 10px 16px; }
     border-radius: 0;
     background: var(--topbar-bg, var(--bg-sidebar));
     border-right: 1px solid var(--topbar-border, var(--border));
-  }
-  .sidebar .new-chat,
-  .sidebar .search,
-  html[data-skin="mint"] .sidebar .new-chat,
-  html[data-skin="mint"] .sidebar .search {
-    box-shadow: none;
-  }
-  .sidebar-foot {
-    padding-top: 8px;
-    border-top: 1px solid var(--topbar-border, var(--border-soft));
-  }
-  .sidebar .workspace,
-  html[data-skin="mint"] .sidebar .workspace,
-  html[data-skin="aurora"] .sidebar .workspace {
-    background: transparent;
-    border-color: transparent;
-    box-shadow: none;
   }
 
   /* 左边缘右滑呼出 / 左滑关闭抽屉：拖动中关闭过渡，1:1 跟手 */
