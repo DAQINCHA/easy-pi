@@ -4717,11 +4717,10 @@ html[data-skin="cyber"] .turn-file { padding: 10px 16px; }
     overscroll-behavior: none;
   }
 
-  /* 锚定到 visualViewport（--vv-top / --vvh）：iOS 软键盘弹起并平移视口时，
-     顶栏、对话流与输入框始终锁在可视区域内，不出现输入框顶到状态栏、下方大片空白。 */
+  /* 锁在 top: 0 + visualViewport 高度：顶栏全程纹丝不动，不因 iOS offsetTop 延迟掉到半屏。 */
   .app {
     position: fixed;
-    top: var(--vv-top, 0px);
+    top: 0;
     left: 0;
     right: 0;
     width: 100%;
@@ -4732,9 +4731,36 @@ html[data-skin="cyber"] .turn-file { padding: 10px 16px; }
 
   .sidebar,
   .scrim {
-    top: var(--vv-top, 0px);
+    top: 0;
     height: var(--vvh, 100dvh);
     bottom: auto;
+  }
+
+  /* 手机端抽屉去大圆角、与状态栏同色一体，避免多块异色卡片割裂（全皮肤统一） */
+  .sidebar,
+  html[data-skin="sea-salt"] .sidebar,
+  html[data-skin="mint"] .sidebar,
+  html[data-skin="aurora"] .sidebar {
+    border-radius: 0;
+    background: var(--topbar-bg, var(--bg-sidebar));
+    border-right: 1px solid var(--topbar-border, var(--border));
+  }
+  .sidebar .new-chat,
+  .sidebar .search,
+  html[data-skin="mint"] .sidebar .new-chat,
+  html[data-skin="mint"] .sidebar .search {
+    box-shadow: none;
+  }
+  .sidebar-foot {
+    padding-top: 8px;
+    border-top: 1px solid var(--topbar-border, var(--border-soft));
+  }
+  .sidebar .workspace,
+  html[data-skin="mint"] .sidebar .workspace,
+  html[data-skin="aurora"] .sidebar .workspace {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
   }
 
   /* 左边缘右滑呼出 / 左滑关闭抽屉：拖动中关闭过渡，1:1 跟手 */
@@ -4761,7 +4787,7 @@ html[data-skin="cyber"] .turn-file { padding: 10px 16px; }
   html[data-skin="mint"] .topbar,
   html[data-skin="aurora"] .topbar {
     position: fixed;
-    top: var(--vv-top, 0px);
+    top: 0;
     left: 0;
     right: 0;
     width: 100%;

@@ -3205,7 +3205,8 @@ async function newSession(options = {}) {
   applySnapshot(snapshot, seq, options);
   connectStream();
   markSeen(true);
-  el.input.focus();
+  // 手机端新建对话不自动弹软键盘，保持空白新对话页平稳切换；桌面端保持即刻聚焦输入。
+  if (window.innerWidth > 900) el.input.focus();
   await applySavedDefaults();
 }
 
@@ -6837,19 +6838,18 @@ function bindEvents() {
         const heightDrop = baseHeight - vvHeight;
         const kbOpen = heightDrop > 100 || (inputFocused && heightDrop > 40);
         root.style.setProperty("--vvh", vvHeight + "px");
-        root.style.setProperty("--vv-top", vvTop + "px");
         if (root.classList) root.classList.toggle("kb-open", kbOpen);
-        if ((vvTop > 0 || window.scrollY > 0) && typeof window.scrollTo === "function" && !resetScrollRaf) {
-          resetScrollRaf = requestAnimationFrame(() => {
-            resetScrollRaf = 0;
-            window.scrollTo(0, 0);
-            const curTop = Math.max(0, Math.round((window.visualViewport && window.visualViewport.offsetTop) || 0));
-            root.style.setProperty("--vv-top", curTop + "px");
-          });
+        if ((vvTop > 0 || window.scrollY > 0) && typeof window.scrollTo === "function") {
+          window.scrollTo(0, 0);
+          if (!resetScrollRaf) {
+            resetScrollRaf = requestAnimationFrame(() => {
+              resetScrollRaf = 0;
+              window.scrollTo(0, 0);
+            });
+          }
         }
       } else {
         root.style.removeProperty("--vvh");
-        root.style.removeProperty("--vv-top");
         if (root.classList) root.classList.remove("kb-open");
       }
       autosize();
