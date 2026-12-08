@@ -35,6 +35,10 @@ final class ServerProcess {
         URL(string: "http://127.0.0.1:\(port)/")!
     }
 
+    var isProcessRunning: Bool {
+        process?.isRunning ?? false
+    }
+
     // MARK: - 启动
 
     func start(completion: @escaping (ServerStartResult) -> Void) {

@@ -9,13 +9,25 @@ import WebKit
 ///   - `permission` / `requestPermission()` → 读 / 问系统的通知授权
 ///   - `new Notification(...)` → 交给 UNUserNotificationCenter 弹一条本地通知
 ///
-/// 脚本只注入这个窗口，浏览器和 PWA 里的网页一行都不用改。
-final class NotificationBridge: NSObject, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
+/// 支持多窗口：每个窗口独立注册，点系统通知时精准把发出通知的那扇窗口叫回前台；
+/// 远程设备的通知标题会自动带上设备名，多台机器同时跑任务时一眼分清。
+final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationBridge()
     static let messageName = "shellNotify"
 
-    weak var webView: WKWebView?
-    var activateWindow: (() -> Void)?
+    private final class WindowEntry {
+        weak var webView: WKWebView?
+        let hostNameProvider: () -> String?
+        let activate: () -> Void
+
+        init(webView: WKWebView, hostNameProvider: @escaping () -> String?, activate: @escaping () -> Void) {
+            self.webView = webView
+            self.hostNameProvider = hostNameProvider
+            self.activate = activate
+        }
+    }
+
+    private var windows: [String: WindowEntry] = [:]
 
     /// 没跑在 .app 包里（比如终端直接跑可执行文件）时没有 bundle id，
     /// 通知中心用不了；宁可让网页按「不支持」显示，也别崩。
@@ -26,6 +38,27 @@ final class NotificationBridge: NSObject, WKScriptMessageHandler, UNUserNotifica
     func install() {
         guard Self.available else { return }
         UNUserNotificationCenter.current().delegate = self
+    }
+
+    func register(
+        windowId: String,
+        webView: WKWebView,
+        hostNameProvider: @escaping () -> String?,
+        activate: @escaping () -> Void
+    ) {
+        windows[windowId] = WindowEntry(
+            webView: webView,
+            hostNameProvider: hostNameProvider,
+            activate: activate
+        )
+    }
+
+    func unregister(windowId: String) {
+        windows.removeValue(forKey: windowId)
+    }
+
+    func makeMessageHandler(windowId: String) -> WKScriptMessageHandler {
+        NotificationWindowHandler(windowId: windowId, bridge: self)
     }
 
     /// 启动时问一次系统授权状态，把结果写进注入脚本。
@@ -111,30 +144,40 @@ final class NotificationBridge: NSObject, WKScriptMessageHandler, UNUserNotifica
 
     // MARK: - 网页 → 原生
 
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    fileprivate func handleMessage(windowId: String, message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         switch type {
         case "request":
             let id = (body["id"] as? NSNumber)?.intValue ?? 0
             guard Self.available else {
-                resolve(id, "denied")
+                resolve(windowId: windowId, id: id, permission: "denied")
                 return
             }
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] granted, error in
                 if let error {
                     NSLog("[easy-pi-shell] 通知授权失败：%@", error.localizedDescription)
                 }
-                self?.resolve(id, granted ? "granted" : "denied")
+                self?.resolve(windowId: windowId, id: id, permission: granted ? "granted" : "denied")
             }
         case "show":
             guard Self.available else { return }
+            let rawTitle = body["title"] as? String ?? "pi 已完成"
+            let hostLabel = windows[windowId]?.hostNameProvider()
+            let title: String
+            if let hostLabel, !hostLabel.isEmpty {
+                title = "[\(hostLabel)] \(rawTitle)"
+            } else {
+                title = rawTitle
+            }
             let content = UNMutableNotificationContent()
-            content.title = body["title"] as? String ?? "pi 已完成"
+            content.title = title
             content.body = body["body"] as? String ?? ""
             content.sound = .default
+            content.userInfo = ["windowId": windowId]
             let tag = (body["tag"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let identifier = tag.isEmpty ? UUID().uuidString : "\(windowId)-\(tag)"
             let request = UNNotificationRequest(
-                identifier: tag.isEmpty ? UUID().uuidString : tag,
+                identifier: identifier,
                 content: content,
                 trigger: nil
             )
@@ -148,10 +191,10 @@ final class NotificationBridge: NSObject, WKScriptMessageHandler, UNUserNotifica
         }
     }
 
-    private func resolve(_ id: Int, _ permission: String) {
+    private func resolve(windowId: String, id: Int, permission: String) {
         DispatchQueue.main.async { [weak self] in
             let js = "window.__easyPiNotify && window.__easyPiNotify.resolve(\(id), \(Self.jsLiteral(permission)))"
-            self?.webView?.evaluateJavaScript(js)
+            self?.windows[windowId]?.webView?.evaluateJavaScript(js)
         }
     }
 
@@ -166,15 +209,20 @@ final class NotificationBridge: NSObject, WKScriptMessageHandler, UNUserNotifica
         completionHandler([.banner, .list, .sound])
     }
 
-    /// 点通知把窗口叫回前台（网页里 notificationclick 那套是给 Service Worker 用的）。
+    /// 点通知把发出通知的那扇窗口叫回前台（网页里 notificationclick 那套是给 Service Worker 用的）。
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
+        let targetId = response.notification.request.content.userInfo["windowId"] as? String
         DispatchQueue.main.async { [weak self] in
             NSApp.activate(ignoringOtherApps: true)
-            self?.activateWindow?()
+            if let targetId, let entry = self?.windows[targetId] {
+                entry.activate()
+            } else {
+                self?.windows.values.first?.activate()
+            }
             completionHandler()
         }
     }
@@ -184,6 +232,20 @@ final class NotificationBridge: NSObject, WKScriptMessageHandler, UNUserNotifica
             return "\"\""
         }
         return json
+    }
+}
+
+private final class NotificationWindowHandler: NSObject, WKScriptMessageHandler {
+    private let windowId: String
+    private weak var bridge: NotificationBridge?
+
+    init(windowId: String, bridge: NotificationBridge) {
+        self.windowId = windowId
+        self.bridge = bridge
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        bridge?.handleMessage(windowId: windowId, message: message)
     }
 }
 

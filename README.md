@@ -199,13 +199,14 @@ easy-pi/
 
 ### 它做了什么
 
-1. 找 easy-pi 项目根目录（有 `server.js` 的那个）
-2. 探 `127.0.0.1:30142`：
-   - 已经在跑本项目的服务 → 直接复用，退出时也不动它
-   - 空着 → 起一个自己的 `node server.js`，等它报 `listening on`
-   - 被别的程序占着 → 窗口里写明原因，不猜、不杀
-3. 用 WKWebView 打开页面
-4. 关窗即退出；退出前给自己起的那个 node 发 SIGTERM，8 秒不走再 SIGKILL
+1. **支持本机 + 任意远程设备（局域网 / Tailscale）**：
+   - 点窗口顶栏右侧的设备徽章（如 `本机 ▾`）或顶部菜单栏「设备」，可随时添加、编辑、删除远程服务器（例如 `http://192.168.1.10:30142`、`http://100.x.y.z:30142`、`https://ubuntu.tailnet.ts.net`），支持 `⌘1`–`⌘9` 快速切换、`⇧⌘N` 添加远程设备，以及「在新窗口打开」同时操作多台机器
+   - 记住上次连接的设备：如果连接的是远程服务器，**不会**强求本机安装 Node 或存在 `easy-pi` 源码
+2. **仅在连接「本机」时按需拉起本地服务**：
+   - 找 easy-pi 项目根目录（有 `server.js` 的那个）
+   - 探 `127.0.0.1:30142`：已经在跑本项目的服务 → 直接复用；空着 → 起一个自己的 `node server.js`；被占着 → 窗口里写明原因，并可一键「切换设备…」
+3. 用 WKWebView 打开对应设备页面；远程设备的系统完成通知会自动带上 `[设备名]` 前缀，点击通知精准聚焦到对应窗口
+4. 关闭所有窗口即退出；退出前只回收本 App 自己拉起的本机 node（先 SIGTERM，8 秒兜底 SIGKILL），不影响远程服务器或终端里独立启动的服务
 
 ### 编译
 
@@ -232,11 +233,13 @@ open "shells/swift/build/Easy-Pi.app"
 
 | 环境变量 | 作用 |
 | --- | --- |
-| `PI_WEBUI_DIR` | 直接指定项目根目录（有 `server.js` 的那个） |
-| `PI_NODE` | 直接指定 node 可执行文件 |
-| `PORT` | 换端口，默认 `30142` |
+| `PI_WEBUI_DIR` | 直接指定本机项目根目录（有 `server.js` 的那个） |
+| `PI_NODE` | 直接指定本机 node 可执行文件 |
+| `PORT` | 换本机端口，默认 `30142` |
+| `PI_REMOTE_URL` | 启动时临时直连指定远程地址（如 `http://192.168.1.10:30142`），不改写已保存列表 |
+| `PI_REMOTE_NAME` | 搭配 `PI_REMOTE_URL` 使用时的显示名称 |
 
-不设也行：程序会从 `.app` 所在位置往上找项目根（`shells/swift/build/` 往上两级就是 `easy-pi/` 本身），找不到就弹一次目录选择框，选完记进 UserDefaults（`easyPiWebUIServerDirectory`）。
+不设也行：程序只在连接「本机」时从 `.app` 所在位置往上找项目根（`shells/swift/build/` 往上两级就是 `easy-pi/` 本身），找不到就弹一次目录选择框，选完记进 UserDefaults（`easyPiWebUIServerDirectory`）；设备列表与上次选中设备也保存在 UserDefaults 中。
 
 node 的查找顺序：`PI_NODE` → `/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`/opt/local/bin` → `~/.volta/bin`、`~/.asdf/shims` → `~/.nvm/versions/node/*/bin`、`~/Library/Application Support/fnm/node-versions/*/installation/bin`、`~/.local/share/fnm/node-versions/*/installation/bin`、`~/.fnm/node-versions/*/installation/bin`、`~/.local/share/mise/installs/node/*/bin`（版本管理器的目录都取版本号最大的那个）。
 

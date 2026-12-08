@@ -1,22 +1,31 @@
 import AppKit
 import WebKit
 
-/// 一个窗口 + 一个 WKWebView + 一块「正在启动」遮罩。
+/// 一个窗口 + 一个 WKWebView + 一块「正在连接 / 失败」遮罩。
 ///
-/// 网页里 `<a download>` 的下载（导出会话、下载文件）走 WKDownload，
-/// 存到「下载」文件夹并在访达里选中。
-///
-/// WKUIDelegate 是给 `<input type=file>` 用的：网页点附件回形针时，
-/// WebKit 会来要一个文件选择面板，不给就什么反应都没有。
-final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate {
+/// 支持连本机 `127.0.0.1` 或任意局域网 / Tailscale 远程设备：
+/// - 顶栏右侧注入一个轻量设备切换徽章，点击后弹出原生设备菜单
+/// - 网页里 `<a download>` 的下载（导出会话、下载文件）走 WKDownload，
+///   存到「下载」文件夹并在访达里选中
+/// - WKUIDelegate 是给 `<input type=file>` 用的：网页点附件回形针时，
+///   WebKit 会来要一个文件选择面板，不给就什么反应都没有
+final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate {
+    let windowId = UUID().uuidString
     let window: NSWindow
     private(set) var webView: WKWebView!
-    var onRetry: (() -> Void)?
+    private(set) var host: HostProfile
+
+    var onRetry: ((ShellWindowController) -> Void)?
+    var onRequestHostMenu: ((ShellWindowController) -> NSMenu)?
+    var onBecomeKey: ((ShellWindowController) -> Void)?
+    var onClose: ((ShellWindowController) -> Void)?
 
     private let overlay = NSView()
     private let statusLabel = NSTextField(wrappingLabelWithString: "正在启动 pi 服务…")
     private let spinner = NSProgressIndicator()
     private let retryButton = NSButton(title: "重试", target: nil, action: nil)
+    private let switchHostButton = NSButton(title: "切换设备…", target: nil, action: nil)
+    private let buttonRow = NSStackView()
     private let dragStrip = DragStripView()
     private let scriptHandler = ShellScriptHandler()
     private var dragHeight: NSLayoutConstraint?
@@ -26,7 +35,8 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
     /// 当前载入的应用地址，导航白名单拿它比对 scheme/host/port。
     private var appURL: URL?
 
-    override init() {
+    init(host: HostProfile, isPrimaryWindow: Bool = true) {
+        self.host = host
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1240, height: 840),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -37,6 +47,7 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
         super.init()
 
         scriptHandler.controller = self
+        window.delegate = self
 
         NotificationCenter.default.addObserver(
             self,
@@ -50,18 +61,32 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
         configuration.websiteDataStore = .default()
         configuration.preferences.isElementFullscreenEnabled = true
         configuration.userContentController.add(scriptHandler, name: "shellLayout")
-        configuration.userContentController.add(bridge, name: NotificationBridge.messageName)
+        configuration.userContentController.add(scriptHandler, name: "shellHosts")
+        configuration.userContentController.add(
+            bridge.makeMessageHandler(windowId: windowId),
+            name: NotificationBridge.messageName
+        )
         configuration.userContentController.addUserScript(bridge.userScript(permission: bridge.currentPermission()))
         webView = WKWebView(frame: .zero, configuration: configuration)
-        bridge.webView = webView
-        bridge.activateWindow = { [weak self] in
-            self?.window.makeKeyAndOrderFront(nil)
-        }
 
-        window.title = "Easy-Pi"
+        bridge.register(
+            windowId: windowId,
+            webView: webView,
+            hostNameProvider: { [weak self] in
+                guard let self, !self.host.isLocal else { return nil }
+                return self.host.name
+            },
+            activate: { [weak self] in
+                self?.window.makeKeyAndOrderFront(nil)
+            }
+        )
+
+        updateWindowTitle()
         window.minSize = NSSize(width: 760, height: 560)
         window.isReleasedWhenClosed = false
-        window.setFrameAutosaveName("EasyPiWebUIWindow")
+        if isPrimaryWindow {
+            window.setFrameAutosaveName("EasyPiWebUIWindow")
+        }
         window.center()
 
         // 不要标题栏：标题文字隐藏、标题栏透明，网页铺满整窗，
@@ -82,13 +107,47 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
         buildLayout()
     }
 
-    /// 壳专用样式：给红黄绿三个按钮和顶部拖动区让位。
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        NotificationBridge.shared.unregister(windowId: windowId)
+    }
+
+    func setHost(_ nextHost: HostProfile) {
+        host = nextHost
+        updateWindowTitle()
+    }
+
+    func updateHostLabel(_ nextHost: HostProfile) {
+        host = nextHost
+        updateWindowTitle()
+        let nameLiteral = Self.jsLiteral(host.name)
+        let titleLiteral = Self.jsLiteral(host.isLocal ? "当前：本机（点击切换设备）" : "当前：\(host.name) · \(host.urlString)（点击切换设备）")
+        let isRemote = host.isLocal ? "false" : "true"
+        let js = """
+        (function () {
+          var btn = document.getElementById('easyPiHostSwitch');
+          if (!btn) return;
+          btn.dataset.remote = \(isRemote) ? '1' : '0';
+          btn.title = \(titleLiteral);
+          var label = btn.querySelector('.shell-host-name');
+          if (label) label.textContent = \(nameLiteral);
+          window.dispatchEvent(new Event('resize'));
+        })();
+        """
+        webView.evaluateJavaScript(js)
+    }
+
+    private func updateWindowTitle() {
+        window.title = host.isLocal ? "Easy-Pi" : "Easy-Pi · \(host.name)"
+    }
+
+    /// 壳专用样式：给红黄绿三个按钮、顶部拖动区与设备切换徽章让位。
     /// 只注入到这个窗口，网页项目和浏览器里的版本不受影响。
-    ///
-    /// 顶栏压到 40px，再把三个按钮往下移到顶栏的垂直中心（见 alignTrafficLights），
-    /// 两边就对在同一行上了。折叠按钮不动，一直在顶栏左侧。
     private func shellStyleJS() -> String {
         let inset = Int(trafficLightInset.rounded())
+        let hostName = Self.jsLiteral(host.name)
+        let hostTitle = Self.jsLiteral(host.isLocal ? "当前：本机（点击切换设备）" : "当前：\(host.name) · \(host.urlString)（点击切换设备）")
+        let isRemote = host.isLocal ? "false" : "true"
         let css = """
         /* 网页顶边那条线是给浏览器窗口用的，壳里没有标题栏，不需要 */
         .app { border-top: 0 !important; }
@@ -104,19 +163,101 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
            壳不再硬编码补 10px：不同 WebKit 版本滚动条占不占宽度不一样，猜会猜错。 */
         /* 折叠按钮放进侧栏时：钉在右上角，和红绿灯同一行（中心 26pt，按钮 30pt → top 11） */
         .sidebar > #menuBtn { position: absolute; top: 11px; right: 10px; z-index: 5; }
+        /* 顶栏右侧设备切换徽章：严格走网页变量，自动适配所有皮肤与明暗 */
+        #easyPiHostSwitch {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          height: 28px;
+          max-width: 170px;
+          padding: 0 9px;
+          border-radius: var(--radius);
+          border: 1px solid var(--border);
+          background: var(--paper);
+          color: var(--text-2);
+          font-size: 12px;
+          line-height: 1;
+          cursor: pointer;
+          transition: background .15s var(--ease), color .15s var(--ease), border-color .15s var(--ease);
+        }
+        #easyPiHostSwitch[data-remote="1"] {
+          border-color: var(--ink);
+          color: var(--text-1);
+        }
+        #easyPiHostSwitch .shell-host-dot {
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          flex: none;
+          background: var(--text-4);
+        }
+        #easyPiHostSwitch[data-remote="1"] .shell-host-dot {
+          background: var(--green);
+        }
+        #easyPiHostSwitch .shell-host-name {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        #easyPiHostSwitch .shell-host-caret {
+          flex: none;
+          font-size: 10px;
+          opacity: .75;
+        }
+        #easyPiHostSwitch:hover,
+        #easyPiHostSwitch:focus-visible {
+          background: var(--bg-hover);
+          color: var(--accent-fg);
+          border-color: var(--ink);
+          outline: none;
+        }
+        #easyPiHostSwitch:hover .shell-host-dot,
+        #easyPiHostSwitch:focus-visible .shell-host-dot {
+          background: var(--accent-fg);
+        }
         """
         return """
         (function () {
-          var style = document.createElement('style');
-          style.id = 'easy-pi-shell-style';
+          var style = document.getElementById('easy-pi-shell-style');
+          if (!style) {
+            style = document.createElement('style');
+            style.id = 'easy-pi-shell-style';
+            document.head.appendChild(style);
+          }
           style.textContent = \(Self.jsLiteral(css));
-          document.head.appendChild(style);
 
           var sidebar = document.querySelector('.sidebar');
           var app = document.getElementById('app');
           var topbar = document.querySelector('.topbar');
           var toggle = document.getElementById('menuBtn');
           if (!sidebar || !app || !topbar || !toggle) { return; }
+
+          var topbarRight = topbar.querySelector('.topbar-right');
+          if (topbarRight) {
+            var hostBtn = document.getElementById('easyPiHostSwitch');
+            if (!hostBtn) {
+              hostBtn = document.createElement('button');
+              hostBtn.id = 'easyPiHostSwitch';
+              hostBtn.type = 'button';
+              hostBtn.setAttribute('aria-haspopup', 'menu');
+              hostBtn.innerHTML = '<span class="shell-host-dot"></span><span class="shell-host-name"></span><span class="shell-host-caret">▾</span>';
+              hostBtn.addEventListener('click', function (event) {
+                event.preventDefault();
+                event.stopPropagation();
+                var r = hostBtn.getBoundingClientRect();
+                window.webkit.messageHandlers.shellHosts.postMessage({
+                  action: 'popup',
+                  x: r.left,
+                  y: r.bottom + 4
+                });
+              });
+              topbarRight.insertBefore(hostBtn, topbarRight.firstChild);
+            }
+            hostBtn.dataset.remote = \(isRemote) ? '1' : '0';
+            hostBtn.title = \(hostTitle);
+            var labelEl = hostBtn.querySelector('.shell-host-name');
+            if (labelEl) labelEl.textContent = \(hostName);
+          }
 
           function placeToggle(collapsed) {
             if (collapsed) {
@@ -145,10 +286,9 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
           function hotRects(collapsed) {
             var nodes = [
               document.getElementById('menuBtn'),
-              document.getElementById('sidebarResizer')
+              document.getElementById('sidebarResizer'),
+              document.getElementById('easyPiHostSwitch')
             ];
-            // 顶栏右侧按钮（现在是「…」设置菜单）：先取具体 id，再把 .topbar-right 里
-            // 其余按钮一并收进来，以后加顶栏按钮不用改壳。
             var settings = document.getElementById('settingsBtn');
             if (settings) nodes.push(settings);
             var extras = document.querySelectorAll('.topbar-right button');
@@ -187,8 +327,7 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
         """
     }
 
-    /// 把红黄绿三个按钮往下移，让它们的垂直中心和顶栏（40px）的中心对齐。
-    /// 按钮仍在标题栏视图的范围内，点击不受影响；窗口缩放后系统会重排版，所以每次都重设。
+    /// 把红黄绿三个按钮往下移，让它们的垂直中心和顶栏（52px）的中心对齐。
     func alignTrafficLights() {
         let targetCenterFromTop: CGFloat = 26
         for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
@@ -205,25 +344,43 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
         alignTrafficLights()
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        onBecomeKey?(self)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        webView.stopLoading()
+        webView.configuration.userContentController.removeAllScriptMessageHandlers()
+        NotificationBridge.shared.unregister(windowId: windowId)
+        onClose?(self)
+    }
+
     /// 三个按钮右边缘再加一点间隙：侧栏收起时顶栏内容从这里开始。
     private var trafficLightInset: CGFloat {
         guard let zoom = window.standardWindowButton(.zoomButton) else { return 86 }
         return zoom.frame.maxX + 14
     }
 
-    /// 网页报回侧栏宽度和折叠状态，拖动区跟着改宽度。
     fileprivate func handleShellMessage(_ message: WKScriptMessage) {
+        if message.name == "shellHosts" {
+            guard let body = message.body as? [String: Any],
+                  (body["action"] as? String) == "popup",
+                  let menu = onRequestHostMenu?(self) else { return }
+            let x = CGFloat((body["x"] as? NSNumber)?.doubleValue ?? 0)
+            let bottom = CGFloat((body["y"] as? NSNumber)?.doubleValue ?? 44)
+            let y = webView.isFlipped ? bottom : (webView.bounds.height - bottom)
+            menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: webView)
+            return
+        }
+
         guard let body = message.body as? [String: Any] else { return }
 
-        // 网页量出「新对话」的左边缘，红黄绿三个按钮跟着挪到同一个 x
         if let contentLeft = (body["contentLeft"] as? NSNumber)?.doubleValue {
             let base = originalLightX[NSWindow.ButtonType.closeButton.rawValue] ?? 9
             trafficLightShift = CGFloat(contentLeft) - base
             alignTrafficLights()
         }
 
-        // 拖动区盖住整条顶栏：高度跟网页量出来的顶栏一致，
-        // 顶栏按钮所在的矩形让网页自己接事件（见 DragStripView.hitTest）。
         if let height = (body["bandHeight"] as? NSNumber)?.doubleValue {
             dragHeight?.constant = min(max(CGFloat(height), 34), 90)
         }
@@ -267,18 +424,26 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
         retryButton.target = self
         retryButton.action = #selector(retry)
         retryButton.bezelStyle = .rounded
-        retryButton.isHidden = true
-        retryButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let stack = NSStackView(views: [spinner, statusLabel, retryButton])
+        switchHostButton.target = self
+        switchHostButton.action = #selector(openHostMenuFromOverlay)
+        switchHostButton.bezelStyle = .rounded
+
+        buttonRow.orientation = .horizontal
+        buttonRow.alignment = .centerY
+        buttonRow.spacing = 10
+        buttonRow.addArrangedSubview(retryButton)
+        buttonRow.addArrangedSubview(switchHostButton)
+        buttonRow.isHidden = true
+        buttonRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: [spinner, statusLabel, buttonRow])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
         overlay.addSubview(stack)
 
-        // 整条顶栏都是拖动区（侧栏头顶 + 主界面顶栏），放在最上层。
-        // 网页报回来的按钮矩形会被放行，按钮照常能点、能悬停。
         dragStrip.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(dragStrip)
         let height = dragStrip.heightAnchor.constraint(equalToConstant: 53)
@@ -312,9 +477,13 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
     // MARK: - 遮罩
 
     func showStarting() {
-        statusLabel.stringValue = "正在启动 pi 服务…"
+        if host.isLocal {
+            statusLabel.stringValue = "正在启动本机 pi 服务…"
+        } else {
+            statusLabel.stringValue = "正在连接 \(host.name)（\(host.urlString)）…"
+        }
         statusLabel.textColor = .secondaryLabelColor
-        retryButton.isHidden = true
+        buttonRow.isHidden = true
         spinner.isHidden = false
         spinner.startAnimation(nil)
         overlay.isHidden = false
@@ -325,12 +494,17 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
         spinner.isHidden = true
         statusLabel.stringValue = message
         statusLabel.textColor = .labelColor
-        retryButton.isHidden = false
+        buttonRow.isHidden = false
         overlay.isHidden = false
     }
 
     @objc private func retry() {
-        onRetry?()
+        onRetry?(self)
+    }
+
+    @objc private func openHostMenuFromOverlay() {
+        guard let menu = onRequestHostMenu?(self) else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: switchHostButton.bounds.height + 4), in: switchHostButton)
     }
 
     // MARK: - 载入
@@ -341,8 +515,8 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
     }
 
     func reload() {
-        if webView.url == nil {
-            onRetry?()
+        if webView.url == nil || !overlay.isHidden {
+            onRetry?(self)
         } else {
             webView.reload()
         }
@@ -363,7 +537,7 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else { return false }
         return scheme == appURL.scheme?.lowercased()
-            && url.host == appURL.host
+            && url.host?.lowercased() == appURL.host?.lowercased()
             && url.port == appURL.port
     }
 
@@ -372,15 +546,11 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
-        // `<a download>` 的点击（导出会话、下载文件）走下载通道，
-        // 否则 WKWebView 会当成一次导航、什么都不发生。
         if navigationAction.shouldPerformDownload {
             decisionHandler(.download)
             return
         }
 
-        // 网页里的 HTML 预览用 iframe.srcdoc 在本窗口内显示，WebKit 会为它做一次
-        // about:srcdoc 的子框架导航。只放行这一种小窗导航，主窗口跳转和 file:// 仍走下面的白名单。
         if let frame = navigationAction.targetFrame,
            !frame.isMainFrame,
            let url = navigationAction.request.url,
@@ -389,9 +559,6 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
             return
         }
 
-        // 双保险：主窗口只放行跳回 pi 服务自身的导航，scheme（http/https）、host、port 都要和 appURL 一致。
-        // 拖文件到空白处时 WebKit 会拿 file:// 当主框架导航，这里连它一起拦掉，避免白屏顶掉界面。
-        // appURL 为 nil 理论上不会发生（load(_:) 总在 webView.load 之前赋值），也按拦截处理。
         guard let url = navigationAction.request.url,
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
@@ -403,8 +570,6 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
             decisionHandler(.allow)
             return
         }
-        // 外站 http/https：用户主动点链接时交给系统默认浏览器，WebView 不跳走；
-        // 页面自己发起的跳转 / 重定向仍直接拦掉。
         if navigationAction.navigationType == .linkActivated {
             NSWorkspace.shared.open(url)
         }
@@ -436,17 +601,17 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
 
     private func reportLoadFailure(_ error: Error) {
         let code = (error as NSError).code
-        // 主动取消的导航（-999）不算失败
         guard code != NSURLErrorCancelled else { return }
         NSLog("[easy-pi-shell] 页面载入失败：%@", error.localizedDescription)
-        showFailure("页面打不开：\(error.localizedDescription)\n\n服务可能已经退出，点「重试」重新拉起。")
+        if host.isLocal {
+            showFailure("页面打不开：\(error.localizedDescription)\n\n本机服务可能已经退出，点「重试」重新拉起，或点「切换设备…」改连其他机器。")
+        } else {
+            showFailure("无法连接到「\(host.name)」（\(host.urlString)）：\n\(error.localizedDescription)\n\n请确认该设备已开机且服务正在运行，或点「切换设备…」改连其他机器。")
+        }
     }
 
     // MARK: - WKUIDelegate
 
-    /// `target="_blank"` / window.open 的新窗口请求。
-    /// 外站 http/https 交给系统默认浏览器（NSWorkspace），返回 nil 表示不在壳里开新窗口；
-    /// file:// 等其它协议一律不处理，保持原有的严格拦截。
     func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
@@ -465,9 +630,6 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
         return nil
     }
 
-    /// 网页里的 `<input type=file>`（附件回形针）点了要弹「打开」面板。
-    /// 不实现这个方法，点击就完全没反应；必须回调 completionHandler，
-    /// 取消时传 nil，否则网页那边会一直等下去。
     func webView(
         _ webView: WKWebView,
         runOpenPanelWith parameters: WKOpenPanelParameters,
@@ -476,7 +638,6 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
     ) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
-        // 网页要求「只能选文件」时，这里就不让选文件夹
         panel.canChooseDirectories = parameters.allowsDirectories
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.canCreateDirectories = false
@@ -491,7 +652,6 @@ final class ShellWindowController: NSObject, WKNavigationDelegate, WKDownloadDel
             }
         }
 
-        // 挂在窗口上（sheet），不抢焦点也不挡拖拽和粘贴
         panel.beginSheetModal(for: window, completionHandler: finish)
     }
 
