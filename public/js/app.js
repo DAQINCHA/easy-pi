@@ -82,6 +82,10 @@ const state = {
   workspace: "",
   needsWorkspace: false,
   workspaceError: "",
+  platform: "",
+  canNativePick: false,
+  authEnabled: false,
+  authModalOpen: false,
   piVersion: "",
   sessions: [],
   // 侧栏一次只取这么多；点“加载更早的会话”才继续往后翻。
@@ -226,7 +230,45 @@ function requestTooLargeMessage(body) {
 /* helpers                                                             */
 /* ------------------------------------------------------------------ */
 
-async function api(path, body) {
+function isLocalPage() {
+  const host = String((typeof location !== "undefined" && location.hostname) || "").toLowerCase();
+  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+}
+
+function canUseNativeWorkspacePick() {
+  return Boolean(state.canNativePick) && isLocalPage();
+}
+
+async function copyText(rawText) {
+  const text = String(rawText ?? "");
+  if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      /* 非安全上下文（如局域网纯 HTTP）下改走降级方案 */
+    }
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "-9999px";
+  area.style.left = "-9999px";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  try {
+    area.focus();
+    area.select();
+    area.setSelectionRange(0, text.length);
+    const ok = typeof document.execCommand === "function" && document.execCommand("copy");
+    if (!ok) throw new Error("copy failed");
+  } finally {
+    area.remove();
+  }
+}
+
+async function api(path, body, opts = {}) {
   const options =
     body === undefined
       ? {}
@@ -234,6 +276,13 @@ async function api(path, body) {
   const response = await fetch(path, options);
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
+    if (response.status === 401 && data && data.code === "auth_required") {
+      state.authEnabled = true;
+      if (!opts.skipAuthPrompt && !state.authModalOpen) {
+        closeEventStreams();
+        openAuthModal({ onAuthenticated: () => location.reload() });
+      }
+    }
     const error = new Error(data.error || "HTTP " + response.status);
     error.data = data;
     error.status = response.status;
@@ -843,6 +892,156 @@ function dismissModal() {
   el.modalLayer.onclick = null;
 }
 
+const PICKER_LABEL = '<svg><use href="#i-folder"/></svg><span>打开工作区...</span>';
+const BROWSE_LABEL = '<svg><use href="#i-folder"/></svg><span>浏览服务器目录...</span>';
+const WORKSPACE_RECENT_KEY = "piwebui.workspaces";
+
+/** 服务器目录浏览器：支持局域网 / Tailscale / Linux 远程点选文件夹或手输路径。 */
+function openWorkspaceBrowser(initialPath) {
+  let currentPath = String(initialPath || state.workspace || "").trim();
+  let includeHidden = false;
+  let loadSeq = 0;
+
+  const modal = openModal({
+    title: "选择服务器目录",
+    className: "modal-dir-browser",
+    body:
+      '<div class="dir-browser">' +
+      '<div class="dir-bar">' +
+      '<input class="field dir-path-input" id="dirPathInput" placeholder="/服务器/绝对路径" autocomplete="off" spellcheck="false">' +
+      '<button class="btn dir-go-btn" type="button" id="dirGoBtn">前往</button>' +
+      "</div>" +
+      '<div class="dir-nav" id="dirNav">' +
+      '<button class="dir-nav-btn" type="button" id="dirUpBtn" disabled>上级</button>' +
+      '<div class="dir-roots" id="dirRoots"></div>' +
+      '<label class="dir-hidden-toggle"><input type="checkbox" id="dirShowHidden"><span id="dirHiddenLabel">隐藏目录</span></label>' +
+      "</div>" +
+      '<div class="dir-error" id="dirError" hidden></div>' +
+      '<div class="dir-list" id="dirList" role="list"></div>' +
+      '<div class="dir-note" id="dirNote" hidden></div>' +
+      "</div>",
+    actions: [
+      { label: "取消" },
+      {
+        label: "选择当前目录",
+        kind: "primary",
+        onClick: (card) => {
+          const typed = card.querySelector("#dirPathInput").value.trim();
+          const target = typed || currentPath;
+          if (!target) {
+            toast("请先选择或输入目录路径", "error");
+            return false;
+          }
+          switchToWorkspace(target);
+          return false;
+        },
+      },
+    ],
+  });
+
+  const input = modal.card.querySelector("#dirPathInput");
+  const goBtn = modal.card.querySelector("#dirGoBtn");
+  const upBtn = modal.card.querySelector("#dirUpBtn");
+  const rootsBox = modal.card.querySelector("#dirRoots");
+  const hiddenCheck = modal.card.querySelector("#dirShowHidden");
+  const hiddenLabel = modal.card.querySelector("#dirHiddenLabel");
+  const errorBox = modal.card.querySelector("#dirError");
+  const listBox = modal.card.querySelector("#dirList");
+  const noteBox = modal.card.querySelector("#dirNote");
+
+  let parentPath = null;
+
+  async function loadDir(targetPath) {
+    const seq = ++loadSeq;
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+    noteBox.hidden = true;
+    listBox.innerHTML = '<div class="dir-empty">正在读取目录…</div>';
+
+    const params = new URLSearchParams();
+    if (targetPath) params.set("path", targetPath);
+    if (includeHidden) params.set("hidden", "1");
+
+    try {
+      const data = await api("/api/workspace/list" + (params.toString() ? "?" + params.toString() : ""));
+      if (seq !== loadSeq || !document.body.contains(modal.card)) return;
+      currentPath = data.path || "";
+      parentPath = data.parent || null;
+      input.value = currentPath;
+      upBtn.disabled = !parentPath;
+      hiddenLabel.textContent = data.hiddenCount ? "隐藏目录 (" + data.hiddenCount + ")" : "隐藏目录";
+
+      rootsBox.innerHTML = (data.roots || [])
+        .map(
+          (root) =>
+            '<button class="dir-nav-btn' +
+            (root.path === currentPath ? " active" : "") +
+            '" type="button" data-root-path="' +
+            escapeHtml(root.path) +
+            '">' +
+            escapeHtml(root.label) +
+            "</button>",
+        )
+        .join("");
+      for (const btn of rootsBox.querySelectorAll("[data-root-path]")) {
+        btn.addEventListener("click", () => void loadDir(btn.getAttribute("data-root-path")));
+      }
+
+      const entries = Array.isArray(data.entries) ? data.entries : [];
+      if (!entries.length) {
+        listBox.innerHTML = '<div class="dir-empty">此目录下没有子文件夹，可直接点击右下角「选择当前目录」</div>';
+      } else {
+        listBox.innerHTML = entries
+          .map(
+            (entry) =>
+              '<button class="dir-entry' +
+              (entry.hidden ? " is-hidden" : "") +
+              '" type="button" role="listitem" data-dir-path="' +
+              escapeHtml(entry.path) +
+              '">' +
+              '<span class="dir-entry-icon"><svg><use href="#i-folder"/></svg></span>' +
+              '<span class="dir-entry-name">' +
+              escapeHtml(entry.name) +
+              "</span>" +
+              '<span class="dir-entry-arrow"><svg><use href="#i-right"/></svg></span>' +
+              "</button>",
+          )
+          .join("");
+        for (const item of listBox.querySelectorAll("[data-dir-path]")) {
+          item.addEventListener("click", () => void loadDir(item.getAttribute("data-dir-path")));
+        }
+      }
+
+      if (data.truncated) {
+        noteBox.textContent = "子目录较多，当前仅显示前 " + entries.length + " 项；可在上方直接输入完整路径跳转。";
+        noteBox.hidden = false;
+      }
+    } catch (error) {
+      if (seq !== loadSeq || !document.body.contains(modal.card)) return;
+      errorBox.textContent = error.message || "无法读取该目录";
+      errorBox.hidden = false;
+      listBox.innerHTML = '<div class="dir-empty">请检查路径是否正确，或点击「主目录」重新浏览。</div>';
+    }
+  }
+
+  goBtn.addEventListener("click", () => void loadDir(input.value.trim()));
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void loadDir(input.value.trim());
+    }
+  });
+  upBtn.addEventListener("click", () => {
+    if (parentPath) void loadDir(parentPath);
+  });
+  hiddenCheck.addEventListener("change", () => {
+    includeHidden = hiddenCheck.checked;
+    void loadDir(currentPath);
+  });
+
+  void loadDir(currentPath);
+}
+
 /** 首次/失效配置时的选目录弹窗：沿用现有 openModal + .field + /api/workspace。 */
 function openWorkspacePicker() {
   if (!el.modalLayer.hidden) return;
@@ -862,16 +1061,23 @@ function openWorkspacePicker() {
     : "";
   const hint = state.workspaceError
     ? '<div class="ws-menu-hint">启动提示：' + escapeHtml(state.workspaceError) + "</div>"
-    : '<div class="ws-menu-hint">这台电脑第一次使用 Easy-Pi WebUI。选一个目录作为工作区，选择会保存在这台电脑上，以后自动记住。</div>';
+    : '<div class="ws-menu-hint">首次使用 Easy-Pi WebUI。选一个目录作为工作区，选择会保存在服务端配置中，以后自动记住。</div>';
+  const nativePick = canUseNativeWorkspacePick();
+  const pickButtons = nativePick
+    ? '<div class="ws-modal-btns">' +
+      '<button class="picker-btn" type="button" id="workspacePickInModal">' + PICKER_LABEL + "</button>" +
+      '<button class="picker-btn secondary" type="button" id="workspaceBrowseInModal">' + BROWSE_LABEL + "</button>" +
+      "</div>"
+    : '<div style="margin-top:10px"><button class="picker-btn" type="button" id="workspaceBrowseInModal">' +
+      BROWSE_LABEL +
+      "</button></div>";
 
   const modal = openModal({
     title: "选择工作目录",
     body:
       hint +
       '<input class="field" id="workspacePath" placeholder="/绝对/路径" autocomplete="off">' +
-      '<div style="margin-top:10px"><button class="picker-btn" type="button" id="workspacePickInModal">' +
-      PICKER_LABEL +
-      "</button></div>" +
+      pickButtons +
       recentHtml,
     actions: [
       { label: "取消" },
@@ -899,31 +1105,38 @@ function openWorkspacePicker() {
     }
   });
   const pick = modal.card.querySelector("#workspacePickInModal");
-  pick.addEventListener("click", async () => {
-    const label = pick.innerHTML;
-    pick.disabled = true;
-    try {
-      const data = await api("/api/workspace/pick", {});
-      if (data.cancelled || !data.path) return;
-      input.value = data.path;
-      switchToWorkspace(data.path);
-    } catch (error) {
-      toast(error.message, "error");
-    } finally {
-      if (document.body.contains(pick)) {
-        pick.disabled = false;
-        pick.innerHTML = label;
+  if (pick) {
+    pick.addEventListener("click", async () => {
+      const label = pick.innerHTML;
+      pick.disabled = true;
+      try {
+        const data = await api("/api/workspace/pick", {});
+        if (data.cancelled || !data.path) return;
+        input.value = data.path;
+        switchToWorkspace(data.path);
+      } catch (error) {
+        toast(error.message, "error");
+      } finally {
+        if (document.body.contains(pick)) {
+          pick.disabled = false;
+          pick.innerHTML = label;
+        }
       }
-    }
-  });
+    });
+  }
+  const browse = modal.card.querySelector("#workspaceBrowseInModal");
+  if (browse) {
+    browse.addEventListener("click", () => {
+      const start = input.value.trim();
+      modal.close();
+      openWorkspaceBrowser(start);
+    });
+  }
   for (const row of modal.card.querySelectorAll("[data-pick-recent]")) {
     row.addEventListener("click", () => switchToWorkspace(row.getAttribute("data-pick-recent")));
   }
   input.focus();
 }
-
-const PICKER_LABEL = '<svg><use href="#i-folder"/></svg><span>打开工作区...</span>';
-const WORKSPACE_RECENT_KEY = "piwebui.workspaces";
 
 function readRecentWorkspaces() {
   try {
@@ -973,12 +1186,17 @@ function openWorkspaceMenu() {
         .join("") +
       "</div>"
     : '<div class="ws-menu-empty">还没有其他目录</div>';
+  const nativePick = canUseNativeWorkspacePick();
+  const actionButtons = nativePick
+    ? '<button class="picker-btn" type="button" id="workspacePick">' + PICKER_LABEL + "</button>" +
+      '<button class="picker-btn secondary" type="button" id="workspaceBrowse">' + BROWSE_LABEL + "</button>"
+    : '<button class="picker-btn" type="button" id="workspaceBrowse">' + BROWSE_LABEL + "</button>";
   const html =
     '<div class="ws-menu-head">' +
     '<div class="ws-menu-name">' + escapeHtml(basename(current) || current) + "</div>" +
     '<div class="ws-menu-path" title="' + escapeHtml(current) + '">' + escapeHtml(current) + "</div>" +
     "</div>" +
-    '<button class="picker-btn" type="button" id="workspacePick">' + PICKER_LABEL + "</button>" +
+    actionButtons +
     '<div class="ws-menu-hint">' +
     (state.streaming ? "当前会话会在后台继续，不会中断。" : "旧目录的会话不会丢。") +
     "</div>" +
@@ -994,6 +1212,13 @@ function openWorkspaceMenu() {
 
   const pick = el.menuLayer.querySelector("#workspacePick");
   if (pick) pick.addEventListener("click", () => pickWorkspace(pick));
+  const browse = el.menuLayer.querySelector("#workspaceBrowse");
+  if (browse) {
+    browse.addEventListener("click", () => {
+      closeMenu();
+      openWorkspaceBrowser(state.workspace);
+    });
+  }
   for (const row of el.menuLayer.querySelectorAll("[data-recent]")) {
     row.addEventListener("click", () => switchToWorkspace(row.getAttribute("data-recent")));
   }
@@ -5005,7 +5230,7 @@ async function selectThink(level) {
 
 async function copySessionId(key) {
   try {
-    await navigator.clipboard.writeText(String(key || "").replace(/^s:/, ""));
+    await copyText(String(key || "").replace(/^s:/, ""));
     toast("会话 ID 已复制");
   } catch {
     toast("复制失败", "error");
@@ -5243,11 +5468,13 @@ async function openWorkspaceFile(path) {
 function openModal(options) {
   el.modalLayer.hidden = false;
   el.modalLayer.innerHTML = "";
+  const locked = Boolean(options.locked);
   const card = document.createElement("div");
-  card.className = "modal";
+  card.className = "modal" + (options.className ? " " + options.className : "");
   card.innerHTML =
     '<div class="modal-head"><h3>' + escapeHtml(options.title || "") + "</h3>" +
-    '<button class="icon-btn" type="button" data-close>' + ICON("x") + "</button></div>" +
+    (locked ? "" : '<button class="icon-btn" type="button" data-close>' + ICON("x") + "</button>") +
+    "</div>" +
     '<div class="modal-body">' + (options.body || "") + "</div>" +
     '<div class="modal-foot"></div>';
   const foot = card.querySelector(".modal-foot");
@@ -5263,9 +5490,11 @@ function openModal(options) {
     foot.appendChild(button);
   }
   el.modalLayer.appendChild(card);
-  el.modalLayer.onclick = (event) => {
-    if (event.target === el.modalLayer) close();
-  };
+  el.modalLayer.onclick = locked
+    ? null
+    : (event) => {
+        if (event.target === el.modalLayer) close();
+      };
 
   function close() {
     el.modalLayer.hidden = true;
@@ -5274,8 +5503,103 @@ function openModal(options) {
     if (options.onClose) options.onClose();
   }
 
-  card.querySelector("[data-close]").addEventListener("click", close);
+  const closeBtn = card.querySelector("[data-close]");
+  if (closeBtn) closeBtn.addEventListener("click", close);
   return { card, close };
+}
+
+function closeEventStreams() {
+  if (state.es) {
+    state.es.close();
+    state.es = null;
+  }
+  if (state.statusEs) {
+    state.statusEs.close();
+    state.statusEs = null;
+  }
+}
+
+function openAuthModal({ onAuthenticated } = {}) {
+  if (state.authModalOpen) return;
+  state.authModalOpen = true;
+  let submitting = false;
+
+  const modal = openModal({
+    title: "输入访问密码",
+    className: "modal-auth",
+    locked: true,
+    body:
+      '<p class="auth-hint">此服务已启用访问密码保护，请输入密码后继续。</p>' +
+      '<input class="field" id="authPasswordInput" type="password" autocomplete="current-password" placeholder="访问密码">' +
+      '<div class="auth-error" id="authError" hidden></div>',
+    actions: [
+      {
+        label: "登录",
+        kind: "primary",
+        onClick: () => {
+          void submit();
+          return false;
+        },
+      },
+    ],
+    onClose: () => {
+      state.authModalOpen = false;
+    },
+  });
+
+  const input = modal.card.querySelector("#authPasswordInput");
+  const errorBox = modal.card.querySelector("#authError");
+  const submitBtn = modal.card.querySelector(".btn.primary");
+
+  async function submit() {
+    if (submitting) return;
+    const password = input.value;
+    if (!password) {
+      errorBox.textContent = "请输入访问密码";
+      errorBox.hidden = false;
+      input.focus();
+      return;
+    }
+    submitting = true;
+    errorBox.hidden = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = "登录中…";
+    try {
+      await api("/api/auth/login", { password }, { skipAuthPrompt: true });
+      state.authEnabled = true;
+      modal.close();
+      if (onAuthenticated) onAuthenticated();
+    } catch (error) {
+      errorBox.textContent = error.message || "登录失败";
+      errorBox.hidden = false;
+      input.focus();
+      input.select();
+    } finally {
+      submitting = false;
+      if (document.body.contains(submitBtn)) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "登录";
+      }
+    }
+  }
+
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void submit();
+    }
+  });
+  input.focus();
+}
+
+async function logoutAuth() {
+  try {
+    await api("/api/auth/logout", {}, { skipAuthPrompt: true });
+  } catch {
+    /* ignore */
+  }
+  closeEventStreams();
+  openAuthModal({ onAuthenticated: () => location.reload() });
 }
 
 function renameSession(session) {
@@ -5631,6 +5955,9 @@ function openSettingsMenu(anchor) {
       active: currentSkin() === skin.id,
       onClick: () => applySkin(skin.id),
     })),
+    ...(state.authEnabled
+      ? [{ sep: true }, { label: "退出登录", danger: true, onClick: () => void logoutAuth() }]
+      : []),
   ], { align: "right", className: "settings-menu" });
 }
 
@@ -6210,7 +6537,7 @@ function bindEvents() {
       const code = copy.closest(".code");
       const pre = code ? code.querySelector("pre") : null;
       if (pre) {
-        navigator.clipboard.writeText(pre.textContent || "").then(
+        copyText(pre.textContent || "").then(
           () => {
             copy.textContent = "已复制";
             setTimeout(() => (copy.textContent = "复制"), 1400);
@@ -6249,7 +6576,7 @@ function bindEvents() {
       }
       if (text) {
         const copyPlain = () =>
-          navigator.clipboard.writeText(text).then(
+          copyText(text).then(
             () => toast("已复制"),
             () => toast("复制失败", "error"),
           );
@@ -6511,39 +6838,7 @@ function bindSessionAlign() {
   window.addEventListener("resize", syncSessionPad);
 }
 
-async function boot() {
-  bindEvents();
-  syncSearchClear();
-  registerServiceWorker();
-  initSidebarResizer();
-
-  let theme = "system";
-  try {
-    theme = localStorage.getItem("piwebui.theme") || "system";
-    if (localStorage.getItem("piwebui.sidebar") === "hidden" && window.innerWidth > 900) {
-      el.app.classList.add("sidebar-hidden");
-    }
-  } catch {
-    /* ignore */
-  }
-  applyTheme(theme === "light" || theme === "system" ? theme : "dark");
-  try {
-    applySkin(localStorage.getItem("piwebui.skin") || SKINS[0].id);
-  } catch {
-    /* ignore */
-  }
-  state.sessionLayout = currentSessionLayout();
-  connectSessionEvents();
-  systemTheme.addEventListener("change", () => {
-    if (document.documentElement.dataset.mode === "system") applyTheme("system");
-  });
-  syncNavToggle();
-  autosize();
-  updateSendState();
-  bindSessionListScrollbar();
-  bindThreadScrollbar();
-  bindSessionAlign();
-
+async function loadAppAfterAuth() {
   let last = null;
   try {
     last = JSON.parse(localStorage.getItem("piwebui.last") || "null");
@@ -6555,10 +6850,13 @@ async function boot() {
     // 上次打开的会话可能已经掉出最近 80 条；明确带上它，免得刷新后
     // 找不到而误开一个新会话。
     const include = last && last.file ? "?include=" + encodeURIComponent(last.file) : "";
-    const bootstrap = await api("/api/bootstrap" + include);
+    const bootstrap = await api("/api/bootstrap" + include, undefined, { skipAuthPrompt: true });
     state.workspace = bootstrap.workspace || "";
     state.needsWorkspace = Boolean(bootstrap.needsWorkspace);
     state.workspaceError = bootstrap.workspaceError || "";
+    state.platform = bootstrap.platform || "";
+    state.canNativePick = Boolean(bootstrap.canNativePick);
+    state.authEnabled = Boolean(bootstrap.authEnabled);
     state.piVersion = bootstrap.piVersion || "";
     state.sessions = applySessionList(bootstrap.sessions || []);
     state.sessionsHasMore = Boolean(bootstrap.hasMore);
@@ -6567,6 +6865,7 @@ async function boot() {
     updateWorkspaceGate();
     renderSessions();
     updateHeader();
+    connectSessionEvents();
     // 空对话的常用任务卡片（服务端合并默认值）。
     loadTemplates();
 
@@ -6590,11 +6889,53 @@ async function boot() {
     if (existing) await openSession(existing.file, { lazy: false });
     else await newSession();
   } catch (error) {
+    if (error && error.status === 401 && error.data && error.data.code === "auth_required") {
+      state.authEnabled = true;
+      closeEventStreams();
+      syncConnectionHint("等待登录");
+      openAuthModal({ onAuthenticated: () => void loadAppAfterAuth() });
+      return;
+    }
     dispatchTask({ type: "__connection", status: "down" });
     syncConnectionHint("后端未连接");
     updateWorking();
     toast("无法连接后端：" + error.message, "error");
   }
+}
+
+async function boot() {
+  bindEvents();
+  syncSearchClear();
+  registerServiceWorker();
+  initSidebarResizer();
+
+  let theme = "system";
+  try {
+    theme = localStorage.getItem("piwebui.theme") || "system";
+    if (localStorage.getItem("piwebui.sidebar") === "hidden" && window.innerWidth > 900) {
+      el.app.classList.add("sidebar-hidden");
+    }
+  } catch {
+    /* ignore */
+  }
+  applyTheme(theme === "light" || theme === "system" ? theme : "dark");
+  try {
+    applySkin(localStorage.getItem("piwebui.skin") || SKINS[0].id);
+  } catch {
+    /* ignore */
+  }
+  state.sessionLayout = currentSessionLayout();
+  systemTheme.addEventListener("change", () => {
+    if (document.documentElement.dataset.mode === "system") applyTheme("system");
+  });
+  syncNavToggle();
+  autosize();
+  updateSendState();
+  bindSessionListScrollbar();
+  bindThreadScrollbar();
+  bindSessionAlign();
+
+  await loadAppAfterAuth();
 }
 
 boot();

@@ -1,0 +1,47 @@
+# Ubuntu Server systemd 用户服务模板（推荐放在 ~/.config/systemd/user/easy-pi.service）
+#
+# 使用步骤：
+#   1. 复制本文件到 ~/.config/systemd/user/easy-pi.service，按实际情况修改路径与环境变量
+#   2. 可把敏感密码放到权限为 600 的独立文件 ~/.easy-pi/env（里面写 PI_PASSWORD=你的强密码）
+#   3. 启用开机自启（即使不登录 SSH 也保活）：
+#        loginctl enable-linger "$USER"
+#        systemctl --user daemon-reload
+#        systemctl --user enable --now easy-pi
+#   4. 查看日志：
+#        journalctl --user -u easy-pi -f
+#   5. 配合 Tailscale 自动 HTTPS（局域网 + 外网统一访问）：
+#        tailscale serve --bg http://127.0.0.1:30142
+
+[Unit]
+Description=Easy-Pi WebUI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/easy-pi
+
+# 同时支持局域网直连（http://<局域网IP>:30142）和本机 tailscale serve 反代（https://<机器>.<tailnet>.ts.net）
+# 若只想通过 tailscale serve 访问、不暴露给局域网其他设备，把 HOST 改为 127.0.0.1
+Environment=HOST=0.0.0.0
+Environment=PORT=30142
+
+# 若用 nvm / fnm / volta 安装了 node 或 pi，请确保对应 bin 目录在 PATH 中，或显式指定 PI_BIN
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:%h/.local/bin:%h/.pi/agent/bin
+# Environment=PI_BIN=/absolute/path/to/pi
+
+# 可选：首次启动默认工作目录（留空则可在网页里用目录浏览器点选并记住）
+# Environment=PI_WORKSPACE=%h/projects
+
+# 可选：访问密码与附加配置（文件权限建议 chmod 600 ~/.easy-pi/env）
+# 例：
+#   PI_PASSWORD=change-me-to-a-strong-password
+#   PI_PASSWORD_TTL_HOURS=720
+EnvironmentFile=-%h/.easy-pi/env
+
+ExecStart=/usr/bin/env node %h/easy-pi/server.js
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -22,6 +22,7 @@ import {
   saveUpload,
 } from "./lib/files.js";
 import {
+  listDirectories,
   readArchive,
   readFlags,
   readPinned,
@@ -31,6 +32,7 @@ import {
   writeArchive,
   writePinned,
 } from "./lib/config.js";
+import { createAuth } from "./lib/auth.js";
 import { createBridgePool } from "./lib/bridge-pool.js";
 import { createAutoTitle } from "./lib/auto-title.js";
 import { createBranchService } from "./lib/branch-service.js";
@@ -43,6 +45,10 @@ const PUBLIC_DIR = join(HERE, "public");
 const flags = readFlags(process.argv.slice(2));
 const PORT = Number(flags.port || process.env.PORT || process.env.PI_WEBUI_PORT || 30142);
 const HOST = flags.host || process.env.HOST || "127.0.0.1";
+const auth = createAuth({
+  password: flags.password || process.env.PI_PASSWORD || "",
+  ttlHours: process.env.PI_PASSWORD_TTL_HOURS,
+});
 
 function log(...args) {
   console.log("[easy-pi-webui]", ...args);
@@ -176,12 +182,13 @@ function invalidateSessions() {
   sessionCache.at = 0;
 }
 
-function json(res, status, payload) {
+function json(res, status, payload, extraHeaders) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(body),
     "cache-control": "no-store",
+    ...(extraHeaders || {}),
   });
   res.end(body);
 }
@@ -235,14 +242,18 @@ const branchService = createBranchService({
   json,
 });
 
-// 未选择工作区时只允许「看状态 / 选目录」，其余 session 入口一律拒绝，
+// 未选择工作区时只允许「看状态 / 选目录 / 鉴权」，其余 session 入口一律拒绝，
 // 保证不会在未选择态 spawn pi 或发起模型请求。
 const SAFE_WITHOUT_WORKSPACE = new Set([
+  "/api/auth/status",
+  "/api/auth/login",
+  "/api/auth/logout",
   "/api/bootstrap",
   "/api/sessions",
   "/api/session-events",
   "/api/workspace",
   "/api/workspace/pick",
+  "/api/workspace/list",
   "/api/templates",
 ]);
 
@@ -428,6 +439,45 @@ async function handleApi(req, res, url) {
   const path = url.pathname;
 
   if (pool.isShuttingDown()) return json(res, 503, { error: "服务正在退出" });
+
+  if (req.method === "GET" && path === "/api/auth/status") {
+    return json(res, 200, {
+      enabled: auth.enabled,
+      authenticated: auth.isAuthenticated(req),
+    });
+  }
+
+  if (req.method === "POST" && path === "/api/auth/login") {
+    if (rejectUnsafePost(req, res, path)) return undefined;
+    if (!auth.enabled) return json(res, 200, { ok: true, enabled: false });
+    const limit = auth.checkRateLimit(req);
+    if (limit.blocked) {
+      return json(
+        res,
+        429,
+        { error: "尝试次数过多，请 " + limit.retryAfterSec + " 秒后再试", code: "rate_limited" },
+        { "retry-after": String(limit.retryAfterSec) },
+      );
+    }
+    const body = await readBody(req, 16 * 1024);
+    const password = typeof body.password === "string" ? body.password : "";
+    if (!auth.verifyPassword(password)) {
+      auth.recordFailure(req);
+      return json(res, 401, { error: "密码错误", code: "bad_password" });
+    }
+    auth.clearFailures(req);
+    return json(res, 200, { ok: true, enabled: true }, { "set-cookie": auth.loginCookie(req) });
+  }
+
+  if (req.method === "POST" && path === "/api/auth/logout") {
+    if (rejectUnsafePost(req, res, path)) return undefined;
+    return json(res, 200, { ok: true }, { "set-cookie": auth.logoutCookie(req) });
+  }
+
+  if (!auth.isAuthenticated(req)) {
+    return json(res, 401, { error: "请先输入访问密码", code: "auth_required" });
+  }
+
   if (!workspace && !SAFE_WITHOUT_WORKSPACE.has(path)) {
     return json(res, 400, { error: "请先选择工作目录" });
   }
@@ -439,10 +489,22 @@ async function handleApi(req, res, url) {
       workspaceError: startupError || null,
       sessionsDir: workspace ? sessionsDir(workspace) : null,
       sessionRoot: sessionRoot(),
+      platform: process.platform,
+      canNativePick: process.platform === "darwin",
+      authEnabled: auth.enabled,
       // 未选择时不调用 pi --version，避免起任何 pi 子进程。
       piVersion: workspace ? piVersionString() : null,
       ...sessionPageFromUrl(url),
     });
+  }
+
+  if (req.method === "GET" && path === "/api/workspace/list") {
+    const rawPath = url.searchParams.get("path") || "";
+    const rawHidden = url.searchParams.get("hidden") || "";
+    const includeHidden = rawHidden === "1" || rawHidden === "true";
+    const listed = listDirectories(rawPath, { fallbackDir: workspace || "", includeHidden });
+    if (listed.error) return json(res, 400, { error: listed.error });
+    return json(res, 200, listed);
   }
 
   if (req.method === "GET" && path === "/api/sessions") {
@@ -878,6 +940,7 @@ const server = createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   log("listening on http://" + HOST + ":" + PORT);
   log("workspace", workspace || "(未选择，等待页面选择)");
+  if (auth.enabled) log("auth", "password protection enabled");
   if (workspace) log("pi", piVersionString());
 });
 
