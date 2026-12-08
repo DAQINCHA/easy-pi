@@ -72,6 +72,7 @@ describe("mobile PWA UI specification compliance", () => {
     assert.match(mobileBlock, /html\[data-skin="mint"\] \.topbar/);
     assert.match(mobileBlock, /html\[data-skin="aurora"\] \.topbar/);
     assert.match(mobileBlock, /\.app\.sidebar-dragging \.sidebar/);
+    assert.match(mobileBlock, /html\.kb-open \.empty\s*\{\s*display:\s*none;/);
     assert.match(mobileBlock, /html\.kb-open \.composer-shell/);
 
     // 6.2.4 顶栏按钮尺寸统一为 36x36 + 扩展热区

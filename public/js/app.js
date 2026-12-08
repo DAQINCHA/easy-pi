@@ -6811,17 +6811,31 @@ function bindEvents() {
     renderRail();
     autosize();
   });
-  // 软键盘弹出会改变 visualViewport.height 与 offsetTop（iOS 会向上平移可视视口）：
-  // 同步 --vvh 与 --vv-top 把顶栏/对话流/输入框锁死在可视区域，并温和归零文档滚动。
+  // 软键盘弹出会改变 visualViewport.height 与 offsetTop（iOS 26 下 window.innerHeight 也会跟着缩）：
+  // 用当前屏幕方向的未弹键盘基线高度 baseHeight 判断键盘开关，把顶栏/对话流/输入框稳稳锁在可视区。
   if (window.visualViewport) {
     const root = document.documentElement;
     let resetScrollRaf = 0;
+    let baseOrientation = window.innerWidth > window.innerHeight ? "land" : "port";
+    let baseHeight = Math.max(window.innerHeight || 0, window.visualViewport.height || 0);
     const syncVisualViewport = () => {
       const vv = window.visualViewport;
+      const orientation = window.innerWidth > window.innerHeight ? "land" : "port";
+      if (orientation !== baseOrientation) {
+        baseOrientation = orientation;
+        baseHeight = Math.max(window.innerHeight || 0, (vv && vv.height) || 0);
+      }
       if (window.innerWidth <= 900 && vv && Number.isFinite(vv.height) && vv.height > 0) {
         const vvHeight = Math.round(vv.height);
         const vvTop = Math.max(0, Math.round(vv.offsetTop || 0));
-        const kbOpen = vvHeight < window.innerHeight - 80;
+        const inputFocused = document.activeElement === el.input || document.activeElement === el.search;
+        if (!inputFocused) {
+          baseHeight = Math.max(baseHeight, window.innerHeight || 0, vvHeight);
+        } else {
+          baseHeight = Math.max(baseHeight, window.innerHeight || 0);
+        }
+        const heightDrop = baseHeight - vvHeight;
+        const kbOpen = heightDrop > 100 || (inputFocused && heightDrop > 40);
         root.style.setProperty("--vvh", vvHeight + "px");
         root.style.setProperty("--vv-top", vvTop + "px");
         if (root.classList) root.classList.toggle("kb-open", kbOpen);
@@ -6845,6 +6859,7 @@ function bindEvents() {
     };
     window.visualViewport.addEventListener("resize", syncVisualViewport);
     window.visualViewport.addEventListener("scroll", syncVisualViewport);
+    window.addEventListener("orientationchange", () => setTimeout(syncVisualViewport, 120));
     for (const field of [el.input, el.search]) {
       if (!field) continue;
       field.addEventListener("focus", () => {

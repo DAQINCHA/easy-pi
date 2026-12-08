@@ -2827,8 +2827,8 @@ body.resizing .sidebar { transition: none; }
 /* 窄屏下模型名会挤掉右边的按钮：收紧标签，隐藏上下文数字只留圆环 */
 @media (max-width: 560px) {
   .composer-left { overflow: hidden; }
-  #modelChip { max-width: 126px; }
-  #thinkChip { max-width: 88px; }
+  #modelChip { flex: 0 1 auto; min-width: 0; max-width: min(230px, 58vw); }
+  #thinkChip { flex: 0 1 auto; min-width: 0; max-width: 96px; }
   .chip.ctx { padding: 0 5px; }
   #ctxText { display: none; }
   #tokChipText { display: none; }
@@ -4903,13 +4903,45 @@ html[data-skin="cyber"] .turn-file { padding: 10px 16px; }
     padding: 0 max(10px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
   }
 
-  /* 软键盘弹起时 Home 指示条已被键盘盖在下方，底部不再多留 34px 安全区空隙 */
+  /* 软键盘弹起时：
+     1. 空对话中间区域保持干净空白底（不显示 π 图标、标题和快捷选项）
+     2. Home 指示条已被键盘盖在下方，去掉多余底部安全区空隙并收紧输入框 */
+  html.kb-open .empty {
+    display: none;
+  }
   html.kb-open .composer-shell,
   html.kb-open[data-skin="mint"] .composer-shell {
-    padding-bottom: 8px;
+    padding-bottom: 6px;
+  }
+  html.kb-open .composer {
+    padding: 8px 10px 6px;
+  }
+  html.kb-open[data-skin="mint"] .composer {
+    border-radius: 20px;
+    box-shadow:
+      inset 0 1px 1px var(--clay-hi),
+      0 4px 12px var(--clay-drop);
+  }
+  html.kb-open #input {
+    min-height: 24px;
+    padding: 2px 4px 4px;
+    line-height: 1.45;
+  }
+  html.kb-open .composer-bar {
+    padding-top: 2px;
+  }
+  html.kb-open .send {
+    position: relative;
+    width: 36px;
+    height: 36px;
+  }
+  html.kb-open .send::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
   }
   html.kb-open .to-bottom {
-    bottom: calc(108px + var(--queue-offset, 0px));
+    bottom: calc(96px + var(--queue-offset, 0px));
   }
 
   /* 6.1.5 材质红线：窄屏下关闭极光玻璃正文气泡与选中行的毛玻璃，改用高可读底色 */
