@@ -30,9 +30,9 @@ describe("composer gap, workspace picker edge, and app top rule", () => {
     assert.doesNotMatch(shell, /background:\s*var\(--bg-chat\)/);
     assert.ok(
       rules(".composer-shell").some((block) =>
-        /padding:\s*0 12px calc\(10px \+ env\(safe-area-inset-bottom\)\)/.test(block),
+        /padding:\s*0\s+max\(12px,\s*env\(safe-area-inset-right\)\)\s+calc\(10px \+ env\(safe-area-inset-bottom\)\)\s+max\(12px,\s*env\(safe-area-inset-left\)\)/.test(block),
       ),
-      "narrow-screen shell should also drop the top pad but keep the bottom safe area",
+      "narrow-screen shell should drop the top pad and respect left/right/bottom safe areas",
     );
   });
 
@@ -64,7 +64,7 @@ describe("composer gap, workspace picker edge, and app top rule", () => {
     assert.match(baseRule(".picker-btn:hover"), /background:\s*var\(--accent-hover\)/);
   });
 
-  it("draws a full-width top rule on the app shell, not only the main topbar", () => {
+  it("draws a full-width top rule on the desktop app shell and keeps narrow-screen drawer seamless with status bar", () => {
     const app = baseRule(".app");
     assert.match(app, /border-top:\s*var\(--border-width\) solid var\(--ink\)/);
     assert.match(app, /height:\s*100dvh/);
@@ -72,6 +72,6 @@ describe("composer gap, workspace picker edge, and app top rule", () => {
     assert.doesNotMatch(topbar, /border-top:\s*2px/);
     assert.match(topbar, /border-bottom:\s*var\(--border-width\) solid var\(--ink\)/);
     const mobile = CSS.slice(CSS.indexOf("@media (max-width: 900px)"));
-    assert.match(mobile, /\.sidebar\s*\{[^}]*border-top:\s*var\(--border-width\) solid var\(--ink\)/);
+    assert.match(mobile, /\.sidebar\s*\{[^}]*border-top:\s*0/);
   });
 });

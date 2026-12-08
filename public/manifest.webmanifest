@@ -1,6 +1,6 @@
 {
   "name": "Easy-Pi WebUI",
-  "short_name": "Easy-Pi WebUI",
+  "short_name": "Easy-Pi",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

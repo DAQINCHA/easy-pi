@@ -19,6 +19,12 @@
      两处尺寸差一倍，写像素必然「小的看着圆、大的看着方」。
      各皮肤在自己的形状块里覆盖，别在皮肤里另写 .brand-mark 的圆角。 */
   --brand-radius: 0;
+  /* 安全区与窄屏顶栏常量：供固定顶栏、防遮挡内边距与 JS 浮层定位共用 */
+  --sat: env(safe-area-inset-top, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --mobile-topbar-h: 52px;
 }
 
 /*
@@ -43,6 +49,8 @@ html[data-theme="dark"] {
   /* 画布与表面：纯黑，不做灰色主题 */
   --bg-app: #000000;
   --bg-chat: #000000;
+  --topbar-bg: #000000;
+  --topbar-border: #ffffff;
   --bg-sidebar: #000000;
   --bg-elev: #000000;
   --bg-elev-2: #000000;
@@ -131,6 +139,8 @@ html[data-theme="light"] {
   /* 画布与表面：纯白 */
   --bg-app: #ffffff;
   --bg-chat: #ffffff;
+  --topbar-bg: #ffffff;
+  --topbar-border: #111111;
   --bg-sidebar: #ffffff;
   --bg-elev: #ffffff;
   --bg-elev-2: #ffffff;
@@ -952,6 +962,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 }
 
 .topbar-right { display: flex; align-items: center; gap: 4px; }
+.topbar-new-chat { display: none; }
 
 /* ----------------------------- thread ----------------------------- */
 
@@ -2770,9 +2781,10 @@ body.resizing .sidebar { transition: none; }
     visibility: hidden;
     box-shadow: var(--shadow-drawer);
     z-index: 60;
-    border-top: var(--border-width) solid var(--ink);
-    padding-top: max(14px, env(safe-area-inset-top));
-    padding-bottom: max(10px, env(safe-area-inset-bottom));
+    border-top: 0;
+    padding-top: calc(12px + env(safe-area-inset-top));
+    padding-bottom: calc(10px + env(safe-area-inset-bottom));
+    padding-left: max(10px, env(safe-area-inset-left));
   }
   .app.sidebar-animating .sidebar {
     visibility: visible;
@@ -2792,23 +2804,24 @@ body.resizing .sidebar { transition: none; }
   }
   .app.sidebar-open .scrim { opacity: 1; pointer-events: auto; }
   .thread-inner { padding: 18px 16px 18px; }
-  .composer-shell { padding: 0 12px calc(10px + env(safe-area-inset-bottom)); }
+  .composer-shell {
+    padding: 0 max(12px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
   .composer { border-radius: var(--radius); }
   .bubble { max-width: 90%; }
   .empty { padding-top: 8vh; }
-  .to-bottom { bottom: calc(120px + var(--queue-offset, 0px)); }
+  .to-bottom { bottom: calc(120px + env(safe-area-inset-bottom) + var(--queue-offset, 0px)); }
 }
 
 @media (max-width: 520px) {
-  .topbar { padding-left: max(8px, env(safe-area-inset-left)); }
   .working { padding-left: 0; }
   .turn-status { padding-left: 0; }
   .composer-hint { display: none; }
   .queue-hint { display: none; }
   .queue-rail { padding: 7px 8px 8px; }
   .queue-item { gap: 6px; }
-  .suggestions { gap: 6px; }
-  .suggestions button { font-size: 12px; height: 32px; }
+  .suggestions { gap: 8px; }
+  .suggestions button { font-size: 13px; min-height: 36px; height: auto; padding: 6px 12px; }
 }
 
 /* 窄屏下模型名会挤掉右边的按钮：收紧标签，隐藏上下文数字只留圆环 */
@@ -2956,6 +2969,8 @@ html[data-skin="paper"][data-theme="light"] {
 
   --bg-app: #f3efe6;
   --bg-chat: #f3efe6;
+  --topbar-bg: #f3efe6;
+  --topbar-border: #d8cbb6;
   --bg-sidebar: #f7f2e8;
   --bg-elev: #faf6ee;
   --bg-elev-2: #faf6ee;
@@ -3026,6 +3041,8 @@ html[data-skin="paper"][data-theme="dark"] {
 
   --bg-app: #191410;
   --bg-chat: #191410;
+  --topbar-bg: #191410;
+  --topbar-border: #45382b;
   --bg-sidebar: #1e1813;
   --bg-elev: #211b14;
   --bg-elev-2: #211b14;
@@ -3154,6 +3171,8 @@ html[data-skin="sea-salt"][data-theme="light"] {
 
   --bg-app: #e6eef2;
   --bg-chat: #e6eef2;
+  --topbar-bg: #e6eef2;
+  --topbar-border: #c8d8e1;
   --bg-sidebar: #f2f7fa;
   --bg-elev: #f6fafc;
   --bg-elev-2: #eff5f8;
@@ -3238,6 +3257,8 @@ html[data-skin="sea-salt"][data-theme="dark"] {
 
   --bg-app: #0e171c;
   --bg-chat: #0e171c;
+  --topbar-bg: #0e171c;
+  --topbar-border: #2b3d47;
   --bg-sidebar: #111b21;
   --bg-elev: #131d23;
   --bg-elev-2: #16232a;
@@ -3380,6 +3401,8 @@ html[data-skin="mint"][data-theme="light"] {
 
   --bg-app: #e7eee8;
   --bg-chat: #e7eee8;
+  --topbar-bg: #eef3ee;
+  --topbar-border: var(--clay-line);
   --bg-sidebar: #f4f7f4;
   --bg-elev: #f7faf7;
   --bg-elev-2: #f4f7f4;
@@ -3479,6 +3502,8 @@ html[data-skin="mint"][data-theme="dark"] {
 
   --bg-app: #101814;
   --bg-chat: #101814;
+  --topbar-bg: #0f1713;
+  --topbar-border: var(--clay-line);
   --bg-sidebar: #131d18;
   --bg-elev: #16211c;
   --bg-elev-2: #182319;
@@ -4211,6 +4236,8 @@ html[data-skin="aurora"][data-theme="light"] {
 
   --bg-app: #eef4fb;
   --bg-chat: transparent;
+  --topbar-bg: #eef4fb;
+  --topbar-border: rgba(60, 115, 160, 0.18);
   --bg-sidebar: rgba(250, 253, 255, 0.72);
   --bg-elev: rgba(255, 255, 255, 0.72);
   --bg-elev-2: rgba(244, 250, 255, 0.8);
@@ -4324,6 +4351,8 @@ html[data-skin="aurora"][data-theme="dark"] {
 
   --bg-app: #07101f;
   --bg-chat: transparent;
+  --topbar-bg: #07101f;
+  --topbar-border: rgba(140, 180, 230, 0.16);
   --bg-sidebar: rgba(7, 14, 28, 0.88);
   --bg-elev: rgba(10, 20, 40, 0.86);
   --bg-elev-2: rgba(16, 32, 60, 0.9);
@@ -4432,6 +4461,8 @@ html[data-skin="cyber"][data-theme="dark"] {
 
   --bg-app: #090a12;
   --bg-chat: #090a12;
+  --topbar-bg: #090a12;
+  --topbar-border: #1c1d31;
   --bg-sidebar: #0f0f1a;
   --bg-elev: #10101c;
   --bg-elev-2: #141423;
@@ -4515,6 +4546,8 @@ html[data-skin="cyber"][data-theme="light"] {
      和深色版「侧栏比画布亮一档」正好镜像 */
   --bg-app: #c2cee3;
   --bg-chat: #f8f9fc;
+  --topbar-bg: #f8f9fc;
+  --topbar-border: #c7d2e4;
   --bg-sidebar: #d3dded;
   --bg-elev: #ffffff;
   --bg-elev-2: #e6ecf6;
@@ -4671,3 +4704,214 @@ html[data-skin="cyber"] .workspace:hover .ws-caret { color: var(--link); }
        由卡片自己的圆角 + overflow: hidden 裁出边缘 ---- */
 html[data-skin="cyber"] .turn-list { padding: 0; }
 html[data-skin="cyber"] .turn-file { padding: 10px 16px; }
+
+/* ------------------------------------------------------------------ *
+ * 手机端 PWA 窄屏规范覆盖（仅 screen 且 <= 900px，不污染桌面端与打印）
+ * - 6.1 共通前提：视口安全区、正文防遮挡、scroll-margin-top、层级协调、材质红线
+ * - 6.2 实色贴边固定顶栏：去悬浮/圆角/阴影/上左右边，仅留底部 1px 线，禁用毛玻璃
+ * ------------------------------------------------------------------ */
+@media screen and (max-width: 900px) {
+  .app {
+    border-top: 0;
+    height: var(--vvh, 100dvh);
+  }
+
+  button,
+  a,
+  .chip,
+  .session-item {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  /* 6.2 窄屏实色贴边固定顶栏：覆盖所有皮肤（含 mint / aurora 的桌面透明顶栏） */
+  .topbar,
+  html[data-skin="mint"] .topbar,
+  html[data-skin="aurora"] .topbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    height: calc(var(--mobile-topbar-h) + env(safe-area-inset-top));
+    min-height: calc(var(--mobile-topbar-h) + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+    border: 0;
+    border-bottom: 1px solid var(--topbar-border, var(--border));
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--topbar-bg, var(--bg-chat));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    z-index: 30;
+  }
+
+  /* 6.2.4 顶栏按钮视觉尺寸统一 36×36px，伪元素扩展触控热区至 44×44px */
+  .topbar-new-chat {
+    display: grid;
+  }
+  .topbar-right {
+    gap: 6px;
+  }
+  .topbar .nav-toggle,
+  .topbar .topbar-new-chat,
+  .topbar .topbar-more {
+    position: relative;
+    width: 36px;
+    height: 36px;
+  }
+  .topbar .nav-toggle::after,
+  .topbar .topbar-new-chat::after,
+  .topbar .topbar-more::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+  }
+  .topbar .nav-toggle svg,
+  .topbar .topbar-new-chat svg,
+  .topbar .topbar-more svg {
+    width: 19px;
+    height: 19px;
+  }
+  .title-text {
+    font-size: 15px;
+  }
+
+  /* 6.1.2 主滚动区精确预留固定顶栏与安全区高度，消除桌面滚动槽左偏补偿 */
+  .thread {
+    padding-top: calc(var(--mobile-topbar-h) + env(safe-area-inset-top));
+    --thread-scrollbar: 0px;
+    padding-left: 0;
+  }
+  .msg,
+  .turn {
+    scroll-margin-top: calc(var(--mobile-topbar-h) + env(safe-area-inset-top) + 12px);
+  }
+
+  /* 抽屉展开时避免底层对话流滚动穿透 */
+  .app.sidebar-open .thread {
+    overscroll-behavior: contain;
+    touch-action: none;
+  }
+
+  /* 防止 iOS Safari / PWA 聚焦 < 16px 输入控件触发页面自动放大 */
+  #input,
+  .search input,
+  .modal input,
+  .modal textarea {
+    font-size: 16px;
+  }
+
+  /* 移动端高频触控目标优化 */
+  .composer-bar {
+    gap: 8px;
+    padding-top: 4px;
+  }
+  .chip {
+    min-height: 34px;
+    height: auto;
+    padding: 4px 10px;
+    font-size: 12.5px;
+  }
+  .composer-right #attachBtn {
+    position: relative;
+    width: 36px;
+    height: 36px;
+  }
+  .composer-right #attachBtn::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+  }
+  .send {
+    width: 40px;
+    height: 40px;
+  }
+  .to-bottom {
+    width: 40px;
+    height: 40px;
+  }
+  .btn {
+    min-height: 38px;
+  }
+  .ctx-warn-close {
+    width: 30px;
+    height: 30px;
+  }
+  .session-item {
+    min-height: 44px;
+  }
+  .menu-item {
+    min-height: 44px;
+    padding: 9px 10px;
+    font-size: 14px;
+  }
+
+  /* 6.1.3 浮层弹窗避开上下左右安全区 */
+  .modal-layer {
+    padding:
+      calc(16px + env(safe-area-inset-top))
+      max(14px, env(safe-area-inset-right))
+      calc(16px + env(safe-area-inset-bottom))
+      max(14px, env(safe-area-inset-left));
+  }
+  .modal {
+    max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 32px);
+  }
+  .modal.modal-wide,
+  .modal.modal-image {
+    width: 100%;
+    max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px);
+  }
+
+  /* mint 皮肤底部安全区与横屏左右安全区同步覆盖 */
+  html[data-skin="mint"] .composer-shell {
+    padding: 0 max(10px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  }
+
+  /* 6.1.5 材质红线：窄屏下关闭极光玻璃正文气泡与选中行的毛玻璃，改用高可读底色 */
+  html[data-skin="aurora"] .bubble,
+  html[data-skin="aurora"] .session-item.active {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  html[data-skin="aurora"] .bubble {
+    background: var(--aurora-bubble);
+  }
+  html[data-skin="aurora"] .session-item.active {
+    background: var(--aurora-session);
+  }
+}
+
+/* 6.1.4 打印隔离：窄屏固定顶栏与抽屉浮层不污染打印分页 */
+@media print {
+  .app {
+    display: block;
+    height: auto;
+    border-top: 0;
+  }
+  .topbar {
+    position: static;
+    height: auto;
+    min-height: 0;
+    padding: 0 0 8px;
+    box-shadow: none;
+  }
+  .sidebar,
+  .scrim,
+  .sidebar-resizer,
+  .message-rail,
+  .composer-shell,
+  .to-bottom,
+  .menu-layer,
+  .modal-layer {
+    display: none !important;
+  }
+  .thread {
+    overflow: visible;
+    padding: 0;
+  }
+}
+

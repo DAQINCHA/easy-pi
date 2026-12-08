@@ -12,7 +12,6 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Easy-Pi WebUI" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <script>
     try {
       var saved = localStorage.getItem("piwebui.theme") || "system";
@@ -20,11 +19,21 @@
       var resolved = mode === "system"
         ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
         : mode;
+      var topbarColors = {
+        classic: { light: "#ffffff", dark: "#000000" },
+        paper: { light: "#f3efe6", dark: "#191410" },
+        cyber: { light: "#f8f9fc", dark: "#090a12" },
+        "sea-salt": { light: "#e6eef2", dark: "#0e171c" },
+        aurora: { light: "#eef4fb", dark: "#07101f" },
+        mint: { light: "#eef3ee", dark: "#0f1713" }
+      };
+      var rawSkin = localStorage.getItem("piwebui.skin") || "classic";
+      var skin = rawSkin === "mint-clay" ? "mint" : (topbarColors[rawSkin] ? rawSkin : "classic");
       document.documentElement.dataset.theme = resolved;
       document.documentElement.dataset.mode = mode;
-      document.documentElement.dataset.skin = localStorage.getItem("piwebui.skin") || "classic";
+      document.documentElement.dataset.skin = skin;
       var meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute("content", resolved === "dark" ? "#000000" : "#ffffff");
+      if (meta) meta.setAttribute("content", topbarColors[skin][resolved]);
     } catch (e) {}
   </script>
   <link rel="stylesheet" href="./styles.css" />
@@ -128,6 +137,9 @@
         <span class="title-text" id="sessionTitle">新对话</span>
       </div>
       <div class="topbar-right">
+        <button type="button" class="icon-btn topbar-new-chat" id="mobileNewChatBtn" title="新对话" aria-label="新对话">
+          <svg aria-hidden="true"><use href="#i-newchat"/></svg>
+        </button>
         <button type="button" class="topbar-more" id="settingsBtn" title="设置" aria-label="打开设置菜单：通知、提示音、对话、明暗和皮肤" aria-haspopup="menu" aria-expanded="false">
           <svg aria-hidden="true"><use href="#i-dots"/></svg>
         </button>

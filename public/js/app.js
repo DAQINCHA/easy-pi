@@ -26,6 +26,7 @@ const el = {
   workspaceChip: $("workspaceChip"),
   workspaceName: $("workspaceName"),
   menuBtn: $("menuBtn"),
+  mobileNewChatBtn: $("mobileNewChatBtn"),
   title: $("sessionTitle"),
   brandVersion: $("brandVersion"),
   settingsBtn: $("settingsBtn"),
@@ -4996,19 +4997,45 @@ function openMenu(anchor, items, options) {
   const rect = anchor.getBoundingClientRect();
   // 面板宽度跟触发它的按钮一致（侧栏宽度变了会跟着变）。
   if (opts.matchAnchorWidth) menu.style.width = Math.round(rect.width) + "px";
+
+  const vv = window.visualViewport;
+  const vpLeft = vv ? vv.offsetLeft : 0;
+  const vpTop = vv ? vv.offsetTop : 0;
+  const vpWidth = vv ? vv.width : window.innerWidth;
+  const vpHeight = vv ? vv.height : window.innerHeight;
+  const rootStyle = typeof getComputedStyle === "function" ? getComputedStyle(document.documentElement) : null;
+  const safeInset = (name) => {
+    if (!rootStyle) return 0;
+    const value = parseFloat(rootStyle.getPropertyValue(name));
+    return Number.isFinite(value) ? Math.max(0, value) : 0;
+  };
+  const safeTop = safeInset("--sat");
+  const safeRight = safeInset("--sar");
+  const safeBottom = safeInset("--sab");
+  const safeLeft = safeInset("--sal");
+
+  const minTop = vpTop + safeTop + 8;
+  const maxBottom = vpTop + vpHeight - safeBottom - 8;
+  const availHeight = Math.max(140, Math.floor(maxBottom - minTop));
+  const downSpace = Math.max(0, Math.floor(maxBottom - (rect.bottom + 6)));
+  const upSpace = Math.max(0, Math.floor(rect.top - 6 - minTop));
+  const rawHeight = menu.offsetHeight;
+  const preferUp = opts.preferUp || (rawHeight > downSpace && upSpace > downSpace);
+  const chosenSpace = preferUp ? upSpace : downSpace;
+  if (rawHeight > chosenSpace && chosenSpace >= 140) {
+    menu.style.maxHeight = chosenSpace + "px";
+  } else if (rawHeight > availHeight) {
+    menu.style.maxHeight = availHeight + "px";
+  }
+
   const width = menu.offsetWidth;
   const height = menu.offsetHeight;
   let left = opts.align === "right" ? rect.right - width : rect.left;
-  left = clamp(left, 8, window.innerWidth - width - 8);
-  let top = rect.bottom + 6;
-  const preferUp = opts.preferUp || top + height > window.innerHeight - 8;
-  if (preferUp) {
-    // 贴着触发它的按钮向上弹，不要对齐整个 composer 的顶边，
-    // 否则输入框被顶得比较高时菜单会飘到很远的地方。
-    top = Math.max(8, rect.top - height - 6);
-  }
-  menu.style.left = left + "px";
-  menu.style.top = top + "px";
+  left = clamp(left, vpLeft + safeLeft + 8, Math.max(vpLeft + safeLeft + 8, vpLeft + vpWidth - width - safeRight - 8));
+  let top = preferUp ? rect.top - height - 6 : rect.bottom + 6;
+  top = clamp(top, minTop, Math.max(minTop, maxBottom - height));
+  menu.style.left = Math.round(left) + "px";
+  menu.style.top = Math.round(top) + "px";
 
   el.menuLayer.onclick = (event) => {
     if (event.target === el.menuLayer) closeMenu();
@@ -5849,6 +5876,29 @@ function nextTheme(mode) {
   return THEME_CYCLE[(THEME_CYCLE.indexOf(current) + 1) % THEME_CYCLE.length];
 }
 
+const SKIN_TOPBAR_COLORS = {
+  classic: { light: "#ffffff", dark: "#000000" },
+  paper: { light: "#f3efe6", dark: "#191410" },
+  cyber: { light: "#f8f9fc", dark: "#090a12" },
+  "sea-salt": { light: "#e6eef2", dark: "#0e171c" },
+  aurora: { light: "#eef4fb", dark: "#07101f" },
+  mint: { light: "#eef3ee", dark: "#0f1713" },
+};
+
+function themeColorFor(skinId, theme) {
+  const skin = resolveSkinId(skinId);
+  const palette = SKIN_TOPBAR_COLORS[skin] || SKIN_TOPBAR_COLORS.classic;
+  return theme === "light" ? palette.light : palette.dark;
+}
+
+function syncThemeColor() {
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (!meta) return;
+  const resolved = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+  const skin = resolveSkinId(document.documentElement.dataset.skin || currentSkin());
+  meta.setAttribute("content", themeColorFor(skin, resolved));
+}
+
 function applyTheme(mode) {
   const next = themePreference(mode);
   const resolved = resolvedTheme(next);
@@ -5859,8 +5909,7 @@ function applyTheme(mode) {
   } catch {
     /* ignore */
   }
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", resolved === "dark" ? "#000000" : "#ffffff");
+  syncThemeColor();
 }
 
 const SKINS = [
@@ -5896,6 +5945,7 @@ function applySkin(id) {
   } catch {
     /* ignore */
   }
+  syncThemeColor();
 }
 
 const SESSION_LAYOUT_KEY = "piwebui.sessionLayout";
@@ -6234,10 +6284,19 @@ async function openTemplateManager() {
 }
 
 function bindEvents() {
-  el.newChat.addEventListener("click", () => newSession({ resetComposer: true }).catch((error) => toast("新建失败：" + error.message, "error")));
+  const startNewChat = () => {
+    if (window.innerWidth <= 900 && el.app.classList.contains("sidebar-open")) {
+      el.app.classList.remove("sidebar-open");
+      beginSidebarToggle();
+      syncNavToggle();
+    }
+    newSession({ resetComposer: true }).catch((error) => toast("新建失败：" + error.message, "error"));
+  };
+  el.newChat.addEventListener("click", startNewChat);
+  if (el.mobileNewChatBtn) el.mobileNewChatBtn.addEventListener("click", startNewChat);
   el.brand.addEventListener("click", (event) => {
     event.preventDefault();
-    newSession({ resetComposer: true }).catch(() => {});
+    startNewChat();
   });
 
   el.sessionList.addEventListener("click", (event) => {
@@ -6387,6 +6446,9 @@ function bindEvents() {
         event.preventDefault();
         return;
       }
+      // 触屏软键盘上按 Enter 应允许换行，点右侧发送键提交；桌面端保持 Enter 发送。
+      const coarse = Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+      if (coarse) return;
       event.preventDefault();
       if (!state.streaming && el.sendBtn.disabled) return;
       sendMessage();
@@ -6747,9 +6809,22 @@ function bindEvents() {
     renderRail();
     autosize();
   });
-  // 软键盘弹出会改变 visualViewport 而不是 window 尺寸，跟着收一下输入框。
+  // 软键盘弹出会改变 visualViewport 而不是 window 尺寸：同步视口高、收紧输入框并保底滚动。
   if (window.visualViewport) {
-    window.visualViewport.addEventListener("resize", autosize);
+    const syncVisualViewport = () => {
+      const vv = window.visualViewport;
+      if (window.innerWidth <= 900 && vv && Number.isFinite(vv.height) && vv.height > 0) {
+        document.documentElement.style.setProperty("--vvh", Math.round(vv.height) + "px");
+      } else {
+        document.documentElement.style.removeProperty("--vvh");
+      }
+      autosize();
+      if (window.innerWidth <= 900 && document.activeElement === el.input && scrollNearBottom()) {
+        scrollBottom(true);
+      }
+    };
+    window.visualViewport.addEventListener("resize", syncVisualViewport);
+    syncVisualViewport();
   }
   window.addEventListener("focus", () => markSeen());
   document.addEventListener("visibilitychange", () => {

@@ -64,7 +64,7 @@ describe("settings menu appearance controls", () => {
     assert.match(apply, /dataset\.mode = next/);
     assert.match(apply, /dataset\.theme = resolved/);
     assert.match(apply, /localStorage\.setItem\("piwebui\.theme", next\)/);
-    assert.match(apply, /meta\.setAttribute\("content", resolved === "dark" \? "#000000" : "#ffffff"\)/);
+    assert.match(apply, /syncThemeColor\(\)/);
 
     const light = loadAppearanceHelpers();
     light.ctx.applyTheme("light");
@@ -93,7 +93,7 @@ describe("settings menu appearance controls", () => {
     assert.equal(systemDark.meta.attrs.content, "#000000");
   });
 
-  it("applySkin persists the choice and sets data-skin, currentSkin reads the key", () => {
+  it("applySkin persists the choice, sets data-skin and syncs theme-color, currentSkin reads the key", () => {
     assert.match(JS, /const SKINS = \[/);
     const skinIds = loadAppearanceHelpers().ctx.SKINS.map((skin) => skin.id);
     assert.deepEqual(Array.from(skinIds), ["classic", "paper", "cyber", "sea-salt", "aurora", "mint"]);
@@ -101,13 +101,19 @@ describe("settings menu appearance controls", () => {
     const apply = functionSource("applySkin");
     assert.match(apply, /dataset\.skin = skin/);
     assert.match(apply, /localStorage\.setItem\("piwebui\.skin", skin\)/);
+    assert.match(apply, /syncThemeColor\(\)/);
     assert.match(functionSource("currentSkin"), /piwebui\.skin/);
 
     const picked = loadAppearanceHelpers({ store: { "piwebui.skin": "mint" } });
+    picked.ctx.applyTheme("light");
     assert.equal(picked.ctx.currentSkin(), "mint");
+    assert.equal(picked.meta.attrs.content, "#eef3ee");
     picked.ctx.applySkin("aurora");
     assert.equal(picked.store["piwebui.skin"], "aurora");
     assert.equal(picked.dataset.skin, "aurora");
+    assert.equal(picked.meta.attrs.content, "#eef4fb");
+    picked.ctx.applyTheme("dark");
+    assert.equal(picked.meta.attrs.content, "#07101f");
 
     const alias = loadAppearanceHelpers({ store: { "piwebui.skin": "mint-clay" } });
     assert.equal(alias.ctx.currentSkin(), "mint");
@@ -132,7 +138,9 @@ describe("settings menu appearance controls", () => {
     assert.match(htmlBoot, /localStorage\.getItem\("piwebui\.theme"\) \|\| "system"/);
     assert.match(htmlBoot, /dataset\.mode = mode/);
     assert.match(htmlBoot, /dataset\.theme = resolved/);
-    assert.match(htmlBoot, /dataset\.skin = localStorage\.getItem\("piwebui\.skin"\) \|\| "classic"/);
+    assert.match(htmlBoot, /localStorage\.getItem\("piwebui\.skin"\) \|\| "classic"/);
+    assert.match(htmlBoot, /dataset\.skin = skin/);
+    assert.match(htmlBoot, /topbarColors\[skin\]\[resolved\]/);
     assert.match(htmlBoot, /prefers-color-scheme: dark/);
 
     assert.doesNotMatch(CSS, /theme-mode-dark|theme-mode-light|theme-mode-system/);
