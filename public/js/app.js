@@ -892,7 +892,7 @@ function dismissModal() {
   el.modalLayer.onclick = null;
 }
 
-const PICKER_LABEL = '<svg><use href="#i-folder"/></svg><span>打开工作区...</span>';
+const PICKER_LABEL = '<svg><use href="#i-folder"/></svg><span>选择工作区</span>';
 const WORKSPACE_RECENT_KEY = "piwebui.workspaces";
 
 /** 目录浏览器：支持局域网 / Tailscale / Linux 远程点选文件夹或手输路径。 */

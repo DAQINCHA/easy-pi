@@ -289,17 +289,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return menu
     }
 
+    private func displayAddress(for host: HostProfile) -> String {
+        let url: URL?
+        if host.isLocal {
+            url = URL(string: "http://127.0.0.1:\(localPort)")
+        } else {
+            url = host.remoteURL
+        }
+        guard let url, let hostname = url.host else {
+            return host.isLocal ? "127.0.0.1:\(localPort)" : host.urlString
+        }
+        let scheme = url.scheme?.lowercased()
+        if let port = url.port {
+            let isDefault = (scheme == "http" && port == 80) || (scheme == "https" && port == 443)
+            if !isDefault {
+                return "\(hostname):\(port)"
+            }
+        }
+        return hostname
+    }
+
     private func populateHostMenu(_ menu: NSMenu, for target: ShellWindowController?, includeShortcuts: Bool) {
         menu.removeAllItems()
         let hosts = store.loadHosts()
         let currentHost = (target ?? activeController())?.host
 
         for (index, host) in hosts.enumerated() {
-            let subtitle = host.isLocal ? "127.0.0.1:\(localPort)" : (host.remoteURL?.host ?? host.urlString)
-            let title = host.isLocal ? "\(host.name)（\(subtitle)）" : "\(host.name) — \(subtitle)"
+            let address = displayAddress(for: host)
+            let title = "\(host.name) · \(address)"
             let key = includeShortcuts && index < 9 ? "\(index + 1)" : ""
             let item = NSMenuItem(title: title, action: #selector(switchHostMenuItem(_:)), keyEquivalent: key)
             item.target = self
+            item.toolTip = host.isLocal ? "http://127.0.0.1:\(localPort)" : host.urlString
             item.representedObject = HostMenuPayload(controller: target, host: host)
             item.state = (currentHost?.id == host.id) ? .on : .off
             menu.addItem(item)
