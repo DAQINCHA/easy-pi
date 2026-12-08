@@ -6057,6 +6057,8 @@ function syncNavToggle() {
 
 function toggleSidebar() {
   if (window.innerWidth <= 900) {
+    const opening = !el.app.classList.contains("sidebar-open");
+    if (opening && document.activeElement === el.input) el.input.blur();
     el.app.classList.toggle("sidebar-open");
   } else {
     el.app.classList.toggle("sidebar-hidden");
@@ -6809,14 +6811,32 @@ function bindEvents() {
     renderRail();
     autosize();
   });
-  // 软键盘弹出会改变 visualViewport 而不是 window 尺寸：同步视口高、收紧输入框并保底滚动。
+  // 软键盘弹出会改变 visualViewport.height 与 offsetTop（iOS 会向上平移可视视口）：
+  // 同步 --vvh 与 --vv-top 把顶栏/对话流/输入框锁死在可视区域，并温和归零文档滚动。
   if (window.visualViewport) {
+    const root = document.documentElement;
+    let resetScrollRaf = 0;
     const syncVisualViewport = () => {
       const vv = window.visualViewport;
       if (window.innerWidth <= 900 && vv && Number.isFinite(vv.height) && vv.height > 0) {
-        document.documentElement.style.setProperty("--vvh", Math.round(vv.height) + "px");
+        const vvHeight = Math.round(vv.height);
+        const vvTop = Math.max(0, Math.round(vv.offsetTop || 0));
+        const kbOpen = vvHeight < window.innerHeight - 80;
+        root.style.setProperty("--vvh", vvHeight + "px");
+        root.style.setProperty("--vv-top", vvTop + "px");
+        if (root.classList) root.classList.toggle("kb-open", kbOpen);
+        if ((vvTop > 0 || window.scrollY > 0) && typeof window.scrollTo === "function" && !resetScrollRaf) {
+          resetScrollRaf = requestAnimationFrame(() => {
+            resetScrollRaf = 0;
+            window.scrollTo(0, 0);
+            const curTop = Math.max(0, Math.round((window.visualViewport && window.visualViewport.offsetTop) || 0));
+            root.style.setProperty("--vv-top", curTop + "px");
+          });
+        }
       } else {
-        document.documentElement.style.removeProperty("--vvh");
+        root.style.removeProperty("--vvh");
+        root.style.removeProperty("--vv-top");
+        if (root.classList) root.classList.remove("kb-open");
       }
       autosize();
       if (window.innerWidth <= 900 && document.activeElement === el.input && scrollNearBottom()) {
@@ -6824,6 +6844,18 @@ function bindEvents() {
       }
     };
     window.visualViewport.addEventListener("resize", syncVisualViewport);
+    window.visualViewport.addEventListener("scroll", syncVisualViewport);
+    for (const field of [el.input, el.search]) {
+      if (!field) continue;
+      field.addEventListener("focus", () => {
+        syncVisualViewport();
+        setTimeout(syncVisualViewport, 80);
+        setTimeout(syncVisualViewport, 320);
+      });
+      field.addEventListener("blur", () => {
+        setTimeout(syncVisualViewport, 100);
+      });
+    }
     syncVisualViewport();
   }
   window.addEventListener("focus", () => markSeen());
@@ -6831,6 +6863,108 @@ function bindEvents() {
     if (isViewing()) markSeen();
   });
   bindRail();
+  bindSidebarSwipe();
+}
+
+/* 窄屏左边缘右滑呼出侧栏、展开时左滑关闭：1:1 跟手拖动，不干扰竖向滚动与桌面端。 */
+let sidebarSwipeBound = false;
+function bindSidebarSwipe() {
+  if (sidebarSwipeBound || !el.app || !el.sidebar || !el.scrim) return;
+  sidebarSwipeBound = true;
+
+  const EDGE_ZONE = 48;
+  const LOCK_SLOP = 8;
+  let tracking = false;
+  let dragging = false;
+  let wasOpen = false;
+  let startX = 0;
+  let startY = 0;
+  let startTime = 0;
+  let lastDx = 0;
+  let drawerWidth = 300;
+  let progress = 0;
+
+  const resetInline = () => {
+    el.app.classList.remove("sidebar-dragging");
+    el.sidebar.style.transform = "";
+    el.scrim.style.opacity = "";
+  };
+
+  el.app.addEventListener(
+    "touchstart",
+    (event) => {
+      if (window.innerWidth > 900) return;
+      if (!event.touches || event.touches.length !== 1) return;
+      if ((el.modalLayer && !el.modalLayer.hidden) || (el.menuLayer && !el.menuLayer.hidden)) return;
+      const touch = event.touches[0];
+      wasOpen = el.app.classList.contains("sidebar-open");
+      if (!wasOpen && touch.clientX > EDGE_ZONE) return;
+      tracking = true;
+      dragging = false;
+      startX = touch.clientX;
+      startY = touch.clientY;
+      startTime = Date.now();
+      lastDx = 0;
+      progress = wasOpen ? 1 : 0;
+      drawerWidth = Math.max(200, Math.round(el.sidebar.getBoundingClientRect().width || 300));
+    },
+    { passive: true },
+  );
+
+  el.app.addEventListener(
+    "touchmove",
+    (event) => {
+      if (!tracking || !event.touches || event.touches.length !== 1) return;
+      const touch = event.touches[0];
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+
+      if (!dragging) {
+        if (Math.abs(dx) < LOCK_SLOP && Math.abs(dy) < LOCK_SLOP) return;
+        // 竖向滚动优先放行；未展开只认右滑，已展开只认左滑。
+        if (Math.abs(dy) >= Math.abs(dx) * 1.15 || (!wasOpen && dx <= 0) || (wasOpen && dx >= 0)) {
+          tracking = false;
+          return;
+        }
+        dragging = true;
+        finishSidebarToggle();
+        if (!wasOpen && document.activeElement === el.input) el.input.blur();
+        el.app.classList.add("sidebar-dragging");
+      }
+
+      lastDx = dx;
+      progress = wasOpen ? clamp(1 + dx / drawerWidth, 0, 1) : clamp(dx / drawerWidth, 0, 1);
+      const tx = Math.round((progress - 1) * drawerWidth);
+      el.sidebar.style.transform = "translateX(" + tx + "px)";
+      el.scrim.style.opacity = String(progress);
+      if (event.cancelable) event.preventDefault();
+    },
+    { passive: false },
+  );
+
+  const finishDrag = (cancelled) => {
+    if (!tracking) return;
+    tracking = false;
+    if (!dragging) return;
+    dragging = false;
+    resetInline();
+    if (cancelled) {
+      el.app.classList.toggle("sidebar-open", wasOpen);
+      beginSidebarToggle();
+      syncNavToggle();
+      return;
+    }
+    const elapsed = Math.max(1, Date.now() - startTime);
+    const vx = lastDx / elapsed;
+    const shouldOpen = wasOpen ? !(progress < 0.7 || vx < -0.35) : progress > 0.3 || vx > 0.35;
+    el.app.classList.toggle("sidebar-open", shouldOpen);
+    beginSidebarToggle();
+    syncNavToggle();
+    requestAnimationFrame(updateRailVisibility);
+  };
+
+  el.app.addEventListener("touchend", () => finishDrag(false), { passive: true });
+  el.app.addEventListener("touchcancel", () => finishDrag(true), { passive: true });
 }
 
 /* ------------------------------------------------------------------ */

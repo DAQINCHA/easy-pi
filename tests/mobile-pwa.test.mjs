@@ -60,9 +60,10 @@ describe("mobile PWA UI specification compliance", () => {
     assert.notEqual(printIdx, -1, "missing @media print isolation block");
     const mobileBlock = CSS.slice(mobileIdx, printIdx);
 
-    // 6.2.1 & 6.2.2 固定实色贴边顶栏 + 禁用毛玻璃
+    // 6.2.1 & 6.2.2 固定实色贴边顶栏 + 禁用毛玻璃 + 跟随 visualViewport 偏移
+    assert.match(mobileBlock, /\.app\s*\{[^}]*position:\s*fixed;[^}]*top:\s*var\(--vv-top,\s*0px\)/);
     assert.match(mobileBlock, /\.topbar[\s\S]*position:\s*fixed/);
-    assert.match(mobileBlock, /top:\s*0;\s*left:\s*0;\s*right:\s*0/);
+    assert.match(mobileBlock, /top:\s*var\(--vv-top,\s*0px\);\s*left:\s*0;\s*right:\s*0/);
     assert.match(mobileBlock, /border-radius:\s*0/);
     assert.match(mobileBlock, /box-shadow:\s*none/);
     assert.match(mobileBlock, /border-bottom:\s*1px solid var\(--topbar-border/);
@@ -70,6 +71,8 @@ describe("mobile PWA UI specification compliance", () => {
     assert.match(mobileBlock, /backdrop-filter:\s*none/);
     assert.match(mobileBlock, /html\[data-skin="mint"\] \.topbar/);
     assert.match(mobileBlock, /html\[data-skin="aurora"\] \.topbar/);
+    assert.match(mobileBlock, /\.app\.sidebar-dragging \.sidebar/);
+    assert.match(mobileBlock, /html\.kb-open \.composer-shell/);
 
     // 6.2.4 顶栏按钮尺寸统一为 36x36 + 扩展热区
     assert.match(mobileBlock, /\.topbar \.nav-toggle,\s*\.topbar \.topbar-new-chat,\s*\.topbar \.topbar-more\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/);
@@ -99,11 +102,16 @@ describe("mobile PWA UI specification compliance", () => {
     assert.equal(openBraces, closeBraces, `unbalanced braces in styles.css: {=${openBraces}, }=${closeBraces}`);
   });
 
-  it("wires mobile quick new-chat button, coarse-pointer Enter newline, and safe-area menu clamping", () => {
+  it("wires mobile quick new-chat button, coarse-pointer Enter newline, visualViewport scroll sync, and edge-swipe drawer", () => {
     assert.match(HTML, /id="mobileNewChatBtn"/);
     assert.match(JS, /mobileNewChatBtn:\s*\$\("mobileNewChatBtn"\)/);
     assert.match(JS, /pointer:\s*coarse/);
     assert.match(JS, /safeInset\("--sat"\)/);
     assert.match(JS, /safeInset\("--sab"\)/);
+    assert.match(JS, /visualViewport\.addEventListener\("scroll",\s*syncVisualViewport\)/);
+    assert.match(JS, /setProperty\("--vv-top"/);
+    assert.match(JS, /classList\.toggle\("kb-open"/);
+    assert.match(JS, /function bindSidebarSwipe\(\)/);
+    assert.match(JS, /sidebar-dragging/);
   });
 });
