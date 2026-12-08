@@ -6023,8 +6023,10 @@ function prefersReducedSidebarMotion() {
 
 const SIDEBAR_TOGGLE_MS = 200;
 let sidebarToggleTimer = 0;
+let cancelSidebarSettle = null;
 
 function finishSidebarToggle() {
+  if (cancelSidebarSettle) cancelSidebarSettle();
   if (sidebarToggleTimer) {
     clearTimeout(sidebarToggleTimer);
     sidebarToggleTimer = 0;
@@ -6040,6 +6042,7 @@ function syncSidebarAvailability() {
 }
 
 function beginSidebarToggle() {
+  if (cancelSidebarSettle) cancelSidebarSettle();
   if (prefersReducedSidebarMotion()) {
     finishSidebarToggle();
     return;
@@ -6814,34 +6817,56 @@ function bindEvents() {
     autosize();
   });
   // 软键盘弹出会改变 visualViewport.height 与 offsetTop（iOS 26 下 window.innerHeight 也会跟着缩）：
-  // 用当前屏幕方向的未弹键盘基线高度 baseHeight 判断键盘开关，把顶栏/对话流/输入框稳稳锁在可视区。
+  // 严禁用 innerWidth > innerHeight 判横竖屏（弹键盘缩窄高度会误判成横屏并重置 baseHeight），
+  // 改按视口宽度变化与物理屏幕基线维护 baseHeight，稳定判定 html.kb-open 并锁死可视区。
   if (window.visualViewport) {
     const root = document.documentElement;
-    let baseOrientation = window.innerWidth > window.innerHeight ? "land" : "port";
-    let baseHeight = Math.max(window.innerHeight || 0, window.visualViewport.height || 0);
+    const isCoarsePointer = () => Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+    const portraitHeightFloor = (width) => {
+      if (!isCoarsePointer() || width > 520 || !window.screen) return 0;
+      const sw = Number(window.screen.width || 0);
+      const sh = Number(window.screen.height || 0);
+      const shortSide = Math.min(sw, sh);
+      const longSide = Math.max(sw, sh);
+      if (shortSide > 0 && shortSide <= 520 && longSide > shortSide) {
+        return Math.round(longSide * 0.84);
+      }
+      return 0;
+    };
+    let baseWidth = Math.round(window.innerWidth || 0);
+    let baseHeight = Math.max(
+      window.innerHeight || 0,
+      window.visualViewport.height || 0,
+      portraitHeightFloor(baseWidth),
+    );
     const syncVisualViewport = () => {
       const vv = window.visualViewport;
-      const orientation = window.innerWidth > window.innerHeight ? "land" : "port";
-      if (orientation !== baseOrientation) {
-        baseOrientation = orientation;
-        baseHeight = Math.max(window.innerHeight || 0, (vv && vv.height) || 0);
+      const curWidth = Math.round(window.innerWidth || 0);
+      if (Math.abs(curWidth - baseWidth) > 40) {
+        baseWidth = curWidth;
+        baseHeight = Math.max(
+          window.innerHeight || 0,
+          (vv && vv.height) || 0,
+          portraitHeightFloor(curWidth),
+        );
       }
-      if (window.innerWidth <= 900 && vv && Number.isFinite(vv.height) && vv.height > 0) {
+      if (curWidth <= 900 && vv && Number.isFinite(vv.height) && vv.height > 0) {
         const vvHeight = Math.round(vv.height);
         const vvTop = Math.max(0, Math.round(vv.offsetTop || 0));
         const inputFocused = document.activeElement === el.input || document.activeElement === el.search;
+        const floor = portraitHeightFloor(curWidth);
         if (!inputFocused) {
-          baseHeight = Math.max(baseHeight, window.innerHeight || 0, vvHeight);
+          baseHeight = Math.max(baseHeight, window.innerHeight || 0, vvHeight, floor);
         } else {
-          baseHeight = Math.max(baseHeight, window.innerHeight || 0);
+          baseHeight = Math.max(baseHeight, window.innerHeight || 0, floor);
         }
         const heightDrop = baseHeight - vvHeight;
         const kbOpen = heightDrop > 100 || (inputFocused && heightDrop > 40);
         root.style.setProperty("--vvh", vvHeight + "px");
         root.style.setProperty("--vv-top", vvTop + "px");
         if (root.classList) root.classList.toggle("kb-open", kbOpen);
-        // 键盘收起后若残留文档滚动再归零；键盘动画期间不强行 scrollTo(0, 0) 与 iOS 抢视口。
-        if (!kbOpen && vvTop === 0 && window.scrollY > 0 && typeof window.scrollTo === "function") {
+        // 键盘收起后若残留文档/视口滚动再归零；键盘动画期间不强行 scrollTo(0, 0) 与 iOS 抢视口。
+        if (!kbOpen && (vvTop > 0 || window.scrollY > 0) && typeof window.scrollTo === "function") {
           window.scrollTo(0, 0);
         }
       } else {
@@ -6863,9 +6888,12 @@ function bindEvents() {
         syncVisualViewport();
         setTimeout(syncVisualViewport, 80);
         setTimeout(syncVisualViewport, 320);
+        setTimeout(syncVisualViewport, 520);
       });
       field.addEventListener("blur", () => {
+        syncVisualViewport();
         setTimeout(syncVisualViewport, 100);
+        setTimeout(syncVisualViewport, 280);
       });
     }
     syncVisualViewport();
@@ -6878,28 +6906,193 @@ function bindEvents() {
   bindSidebarSwipe();
 }
 
-/* 窄屏左边缘右滑呼出侧栏、展开时左滑关闭：1:1 跟手拖动，不干扰竖向滚动与桌面端。 */
+/* 窄屏侧栏手势：左边缘快速跟手 + 正文区水平右滑呼出 + 任意位置左滑关闭。
+   特性：touchstart 预抬升 GPU 合成层、rAF 亚像素 translate3d、瞬时速度惯性判定、
+   动画中途可随时接住打断、松手按剩余距离与速度自适应减速收尾（无跳帧）。 */
 let sidebarSwipeBound = false;
 function bindSidebarSwipe() {
   if (sidebarSwipeBound || !el.app || !el.sidebar || !el.scrim) return;
   sidebarSwipeBound = true;
 
   const EDGE_ZONE = 48;
-  const LOCK_SLOP = 8;
+  const EDGE_SLOP = 6;
+  const BODY_SLOP = 12;
+  const SETTLE_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+  const now = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
+
   let tracking = false;
   let dragging = false;
+  let settling = false;
   let wasOpen = false;
+  let inEdgeZone = false;
+  let caughtMidFlight = false;
   let startX = 0;
   let startY = 0;
-  let startTime = 0;
-  let lastDx = 0;
+  let dragOriginX = 0;
+  let startProgress = 0;
   let drawerWidth = 300;
   let progress = 0;
+  let rafId = 0;
+  let settleTimer = 0;
+  let settleEndHandler = null;
+  const samples = [];
 
-  const resetInline = () => {
-    el.app.classList.remove("sidebar-dragging");
+  const clearFrame = () => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  };
+
+  const clearInline = () => {
+    el.app.classList.remove("sidebar-preparing", "sidebar-dragging", "sidebar-settling");
+    el.sidebar.style.transition = "";
     el.sidebar.style.transform = "";
+    el.scrim.style.transition = "";
     el.scrim.style.opacity = "";
+  };
+
+  const stopSettle = (keepPosition = false) => {
+    clearFrame();
+    if (settleTimer) {
+      clearTimeout(settleTimer);
+      settleTimer = 0;
+    }
+    if (settleEndHandler) {
+      el.sidebar.removeEventListener("transitionend", settleEndHandler);
+      settleEndHandler = null;
+    }
+    settling = false;
+    if (!keepPosition) clearInline();
+  };
+
+  cancelSidebarSettle = () => stopSettle(false);
+
+  const readSidebarTranslateX = (width) => {
+    try {
+      const style = window.getComputedStyle && window.getComputedStyle(el.sidebar);
+      const tf = style && style.transform;
+      if (!tf || tf === "none") return el.app.classList.contains("sidebar-open") ? 0 : -width;
+      if (typeof DOMMatrixReadOnly === "function") {
+        const m = new DOMMatrixReadOnly(tf);
+        if (Number.isFinite(m.m41)) return m.m41;
+      }
+      const m2d = tf.match(/^matrix\(([^)]+)\)$/);
+      if (m2d) {
+        const tx = Number(m2d[1].split(",")[4]);
+        if (Number.isFinite(tx)) return tx;
+      }
+      const m3d = tf.match(/^matrix3d\(([^)]+)\)$/);
+      if (m3d) {
+        const tx = Number(m3d[1].split(",")[12]);
+        if (Number.isFinite(tx)) return tx;
+      }
+    } catch {
+      /* ignore */
+    }
+    return el.app.classList.contains("sidebar-open") ? 0 : -width;
+  };
+
+  const isSwipeBlockedTarget = (target, closing) => {
+    let node = target && target.nodeType === 1 ? target : target && target.parentElement;
+    while (node && node !== el.app) {
+      const tag = node.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || node.isContentEditable) return true;
+      if (!closing && node.scrollWidth > node.clientWidth + 2) {
+        try {
+          const ox = window.getComputedStyle(node).overflowX;
+          if (ox === "auto" || ox === "scroll") return true;
+        } catch {
+          /* ignore */
+        }
+      }
+      node = node.parentElement;
+    }
+    if (!closing) {
+      try {
+        const sel = window.getSelection && window.getSelection();
+        if (sel && !sel.isCollapsed && String(sel).length > 0) return true;
+      } catch {
+        /* ignore */
+      }
+    }
+    return false;
+  };
+
+  const paintProgress = (p) => {
+    const tx = ((p - 1) * drawerWidth).toFixed(2);
+    el.sidebar.style.transform = "translate3d(" + tx + "px, 0, 0)";
+    el.scrim.style.opacity = p.toFixed(3);
+  };
+
+  const schedulePaint = () => {
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      if (dragging) paintProgress(progress);
+    });
+  };
+
+  const recordSample = (x, t) => {
+    samples.push({ x, t });
+    while (samples.length > 2 && t - samples[0].t > 100) samples.shift();
+    if (samples.length > 8) samples.shift();
+  };
+
+  const computeVelocity = (endTime) => {
+    if (samples.length < 2) return 0;
+    const last = samples[samples.length - 1];
+    // 抬手前手指已停顿 > 90ms，视为静止松手，不触发惯性甩动
+    if (endTime - last.t > 90) return 0;
+    let first = samples[0];
+    for (let i = samples.length - 2; i >= 0; i -= 1) {
+      first = samples[i];
+      if (last.t - first.t >= 45) break;
+    }
+    const dt = last.t - first.t;
+    if (dt < 4) return 0;
+    return clamp((last.x - first.x) / dt, -3.5, 3.5);
+  };
+
+  const settleTo = (shouldOpen, vx) => {
+    clearFrame();
+    const targetProgress = shouldOpen ? 1 : 0;
+    const remPx = Math.abs(targetProgress - progress) * drawerWidth;
+
+    el.app.classList.remove("sidebar-preparing", "sidebar-dragging");
+    el.app.classList.toggle("sidebar-open", shouldOpen);
+    syncNavToggle();
+
+    if (remPx < 1 || prefersReducedSidebarMotion()) {
+      stopSettle(false);
+      requestAnimationFrame(updateRailVisibility);
+      return;
+    }
+
+    // 锁定起点并做一次同步样式提交，确保 WebKit 严格从松手坐标平滑过渡，零跳帧
+    paintProgress(progress);
+    void el.sidebar.offsetWidth;
+
+    const speed = Math.max(0.45, Math.abs(vx));
+    const duration = clamp(Math.round((remPx / speed) * 0.55 + 90), 140, 290);
+
+    settling = true;
+    el.app.classList.add("sidebar-settling");
+    el.sidebar.style.transition = "transform " + duration + "ms " + SETTLE_EASE;
+    el.scrim.style.transition = "opacity " + duration + "ms " + SETTLE_EASE;
+    el.sidebar.style.transform = shouldOpen ? "translate3d(0, 0, 0)" : "translate3d(-102%, 0, 0)";
+    el.scrim.style.opacity = shouldOpen ? "1" : "0";
+
+    const done = () => {
+      if (!settling) return;
+      stopSettle(false);
+      requestAnimationFrame(updateRailVisibility);
+    };
+    settleEndHandler = (event) => {
+      if (event.target === el.sidebar && event.propertyName === "transform") done();
+    };
+    el.sidebar.addEventListener("transitionend", settleEndHandler);
+    settleTimer = setTimeout(done, duration + 60);
   };
 
   el.app.addEventListener(
@@ -6909,16 +7102,43 @@ function bindSidebarSwipe() {
       if (!event.touches || event.touches.length !== 1) return;
       if ((el.modalLayer && !el.modalLayer.hidden) || (el.menuLayer && !el.menuLayer.hidden)) return;
       const touch = event.touches[0];
+      drawerWidth = Math.max(200, Math.round(el.sidebar.getBoundingClientRect().width || 300));
       wasOpen = el.app.classList.contains("sidebar-open");
-      if (!wasOpen && touch.clientX > EDGE_ZONE) return;
+      caughtMidFlight = settling || el.app.classList.contains("sidebar-animating");
+
+      if (caughtMidFlight) {
+        const liveTx = readSidebarTranslateX(drawerWidth);
+        startProgress = clamp(1 + liveTx / drawerWidth, 0, 1);
+        stopSettle(true);
+        if (sidebarToggleTimer) {
+          clearTimeout(sidebarToggleTimer);
+          sidebarToggleTimer = 0;
+        }
+        el.app.classList.remove("sidebar-animating");
+        el.sidebar.style.transition = "";
+        el.scrim.style.transition = "";
+        paintProgress(startProgress);
+        el.app.classList.add("sidebar-preparing");
+      } else {
+        startProgress = wasOpen ? 1 : 0;
+      }
+
+      inEdgeZone = touch.clientX <= EDGE_ZONE;
+      if (!wasOpen && !caughtMidFlight && !inEdgeZone && isSwipeBlockedTarget(event.target, false)) return;
+      if (wasOpen && isSwipeBlockedTarget(event.target, true)) return;
+
       tracking = true;
       dragging = false;
       startX = touch.clientX;
       startY = touch.clientY;
-      startTime = Date.now();
-      lastDx = 0;
-      progress = wasOpen ? 1 : 0;
-      drawerWidth = Math.max(200, Math.round(el.sidebar.getBoundingClientRect().width || 300));
+      dragOriginX = startX;
+      progress = startProgress;
+      samples.length = 0;
+      recordSample(startX, now());
+
+      if (!wasOpen && inEdgeZone && !caughtMidFlight) {
+        el.app.classList.add("sidebar-preparing");
+      }
     },
     { passive: true },
   );
@@ -6926,29 +7146,46 @@ function bindSidebarSwipe() {
   el.app.addEventListener(
     "touchmove",
     (event) => {
-      if (!tracking || !event.touches || event.touches.length !== 1) return;
+      if (!tracking) return;
+      if (!event.touches || event.touches.length !== 1) {
+        if (dragging) finishDrag(true);
+        else {
+          tracking = false;
+          el.app.classList.remove("sidebar-preparing");
+        }
+        return;
+      }
       const touch = event.touches[0];
       const dx = touch.clientX - startX;
       const dy = touch.clientY - startY;
+      recordSample(touch.clientX, now());
 
       if (!dragging) {
-        if (Math.abs(dx) < LOCK_SLOP && Math.abs(dy) < LOCK_SLOP) return;
-        // 竖向滚动优先放行；未展开只认右滑，已展开只认左滑。
-        if (Math.abs(dy) >= Math.abs(dx) * 1.15 || (!wasOpen && dx <= 0) || (wasOpen && dx >= 0)) {
+        const slop = wasOpen || inEdgeZone || caughtMidFlight ? EDGE_SLOP : BODY_SLOP;
+        if (Math.abs(dx) < slop && Math.abs(dy) < slop) return;
+        // 竖向滚动优先放行；边缘区更灵敏，正文区要求更明确的水平右滑避免误触。
+        const verticalWins = wasOpen || inEdgeZone || caughtMidFlight
+          ? Math.abs(dy) >= Math.abs(dx) * 1.15
+          : Math.abs(dx) < Math.abs(dy) * 1.45;
+        const wrongDir = !caughtMidFlight && ((!wasOpen && dx <= 0) || (wasOpen && dx >= 0));
+        if (verticalWins || wrongDir) {
           tracking = false;
+          if (caughtMidFlight) {
+            settleTo(wasOpen, 0);
+          } else {
+            el.app.classList.remove("sidebar-preparing");
+          }
           return;
         }
         dragging = true;
-        finishSidebarToggle();
+        dragOriginX = touch.clientX;
         if (!wasOpen && document.activeElement === el.input) el.input.blur();
+        el.app.classList.remove("sidebar-preparing");
         el.app.classList.add("sidebar-dragging");
       }
 
-      lastDx = dx;
-      progress = wasOpen ? clamp(1 + dx / drawerWidth, 0, 1) : clamp(dx / drawerWidth, 0, 1);
-      const tx = Math.round((progress - 1) * drawerWidth);
-      el.sidebar.style.transform = "translateX(" + tx + "px)";
-      el.scrim.style.opacity = String(progress);
+      progress = clamp(startProgress + (touch.clientX - dragOriginX) / drawerWidth, 0, 1);
+      schedulePaint();
       if (event.cancelable) event.preventDefault();
     },
     { passive: false },
@@ -6957,22 +7194,30 @@ function bindSidebarSwipe() {
   const finishDrag = (cancelled) => {
     if (!tracking) return;
     tracking = false;
-    if (!dragging) return;
-    dragging = false;
-    resetInline();
-    if (cancelled) {
-      el.app.classList.toggle("sidebar-open", wasOpen);
-      beginSidebarToggle();
-      syncNavToggle();
+    if (!dragging) {
+      if (caughtMidFlight) {
+        caughtMidFlight = false;
+        settleTo(wasOpen, 0);
+      } else {
+        el.app.classList.remove("sidebar-preparing");
+      }
       return;
     }
-    const elapsed = Math.max(1, Date.now() - startTime);
-    const vx = lastDx / elapsed;
-    const shouldOpen = wasOpen ? !(progress < 0.7 || vx < -0.35) : progress > 0.3 || vx > 0.35;
-    el.app.classList.toggle("sidebar-open", shouldOpen);
-    beginSidebarToggle();
-    syncNavToggle();
-    requestAnimationFrame(updateRailVisibility);
+    dragging = false;
+    caughtMidFlight = false;
+    if (cancelled) {
+      settleTo(wasOpen, 0);
+      return;
+    }
+    const vx = computeVelocity(now());
+    let shouldOpen;
+    if (vx > 0.32) shouldOpen = true;
+    else if (vx < -0.32) shouldOpen = false;
+    else {
+      const projected = progress + (vx * 120) / drawerWidth;
+      shouldOpen = wasOpen ? projected >= 0.6 : projected >= 0.32;
+    }
+    settleTo(shouldOpen, vx);
   };
 
   el.app.addEventListener("touchend", () => finishDrag(false), { passive: true });

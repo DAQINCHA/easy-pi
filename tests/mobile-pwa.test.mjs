@@ -73,7 +73,9 @@ describe("mobile PWA UI specification compliance", () => {
     assert.match(mobileBlock, /html\[data-skin="aurora"\] \.topbar/);
     assert.match(mobileBlock, /html\[data-skin="mint"\] \.sidebar[\s\S]*border-radius:\s*0;[\s\S]*background:\s*var\(--topbar-bg/);
     assert.doesNotMatch(mobileBlock, /\.sidebar \.workspace\s*\{[^}]*background:\s*transparent/);
+    assert.match(mobileBlock, /\.app\.sidebar-preparing \.sidebar/);
     assert.match(mobileBlock, /\.app\.sidebar-dragging \.sidebar/);
+    assert.match(mobileBlock, /\.app\.sidebar-settling \.sidebar/);
     assert.match(mobileBlock, /html\.kb-open \.empty\s*\{\s*display:\s*none;/);
     assert.match(mobileBlock, /html\.kb-open \.composer-shell/);
 
@@ -114,7 +116,13 @@ describe("mobile PWA UI specification compliance", () => {
     assert.match(JS, /if \(window\.innerWidth > 900\) el\.input\.focus\(\)/);
     assert.match(JS, /visualViewport\.addEventListener\("scroll",\s*syncVisualViewport\)/);
     assert.match(JS, /classList\.toggle\("kb-open"/);
+    assert.doesNotMatch(JS, /const orientation = window\.innerWidth > window\.innerHeight/);
+    assert.match(JS, /Math\.abs\(curWidth - baseWidth\) > 40/);
     assert.match(JS, /function bindSidebarSwipe\(\)/);
+    assert.match(JS, /sidebar-preparing/);
     assert.match(JS, /sidebar-dragging/);
+    assert.match(JS, /sidebar-settling/);
+    assert.match(JS, /computeVelocity/);
+    assert.match(JS, /translate3d\("/);
   });
 });

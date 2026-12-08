@@ -4737,6 +4737,21 @@ html[data-skin="cyber"] .turn-file { padding: 10px 16px; }
     bottom: 0;
     height: auto;
   }
+  .sidebar {
+    transform: translate3d(-102%, 0, 0);
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+  }
+  .app.sidebar-open .sidebar {
+    transform: translate3d(0, 0, 0);
+  }
+  .app.sidebar-animating .sidebar {
+    transition: transform 220ms cubic-bezier(.22, 1, .36, 1);
+    will-change: transform;
+  }
+  .scrim {
+    transition: opacity 220ms cubic-bezier(.22, 1, .36, 1);
+  }
 
   /* 手机端抽屉去大圆角、底色与状态栏统一，保留原有工作区按钮等所有控件样式 */
   .sidebar,
@@ -4748,15 +4763,32 @@ html[data-skin="cyber"] .turn-file { padding: 10px 16px; }
     border-right: 1px solid var(--topbar-border, var(--border));
   }
 
-  /* 左边缘右滑呼出 / 左滑关闭抽屉：拖动中关闭过渡，1:1 跟手 */
+  /* 左边缘/正文右滑呼出与左滑关闭抽屉：
+     - sidebar-preparing：touchstart 预抬升 GPU 合成层，消除首帧光栅化卡顿
+     - sidebar-dragging：拖动中关闭过渡，rAF 1:1 亚像素跟手
+     - sidebar-settling：松手按速度自适应减速收尾，零跳帧 */
+  .app.sidebar-preparing .sidebar {
+    visibility: visible;
+    will-change: transform;
+  }
   .app.sidebar-dragging .sidebar {
     visibility: visible;
     transition: none;
     will-change: transform;
+    pointer-events: none;
   }
   .app.sidebar-dragging .scrim {
     transition: none;
     pointer-events: auto;
+    will-change: opacity;
+  }
+  .app.sidebar-settling .sidebar {
+    visibility: visible;
+    will-change: transform;
+  }
+  .app.sidebar-settling .scrim {
+    pointer-events: auto;
+    will-change: opacity;
   }
 
   button,
@@ -4966,6 +4998,14 @@ html[data-skin="cyber"] .turn-file { padding: 10px 16px; }
   }
   html[data-skin="aurora"] .session-item.active {
     background: var(--aurora-session);
+  }
+}
+
+@media screen and (max-width: 900px) and (prefers-reduced-motion: reduce) {
+  .app.sidebar-animating .sidebar,
+  .app.sidebar-settling .sidebar,
+  .scrim {
+    transition: none;
   }
 }
 
