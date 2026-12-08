@@ -2492,24 +2492,6 @@ textarea.field { height: auto; min-height: 110px; padding: 9px 11px; resize: ver
   filter: none;
   pointer-events: none;
 }
-.picker-btn.secondary {
-  border: var(--border-width) solid var(--border);
-  background: var(--bg-elev-2);
-  color: var(--text-1);
-}
-.picker-btn.secondary:hover,
-.picker-btn.secondary:focus-visible {
-  background: var(--bg-hover);
-  color: var(--accent-fg);
-  border-color: var(--ink);
-}
-.ws-modal-btns {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-}
-.ws-modal-btns .picker-btn { margin-bottom: 0; }
 
 /* 服务器目录浏览器弹窗 */
 .modal.modal-dir-browser { width: min(560px, 100%); max-height: min(86vh, 680px); }

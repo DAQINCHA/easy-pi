@@ -893,22 +893,22 @@ function dismissModal() {
 }
 
 const PICKER_LABEL = '<svg><use href="#i-folder"/></svg><span>打开工作区...</span>';
-const BROWSE_LABEL = '<svg><use href="#i-folder"/></svg><span>浏览服务器目录...</span>';
 const WORKSPACE_RECENT_KEY = "piwebui.workspaces";
 
-/** 服务器目录浏览器：支持局域网 / Tailscale / Linux 远程点选文件夹或手输路径。 */
+/** 目录浏览器：支持局域网 / Tailscale / Linux 远程点选文件夹或手输路径。 */
 function openWorkspaceBrowser(initialPath) {
   let currentPath = String(initialPath || state.workspace || "").trim();
   let includeHidden = false;
   let loadSeq = 0;
+  let inputDirty = false;
 
   const modal = openModal({
-    title: "选择服务器目录",
+    title: "选择工作目录",
     className: "modal-dir-browser",
     body:
       '<div class="dir-browser">' +
       '<div class="dir-bar">' +
-      '<input class="field dir-path-input" id="dirPathInput" placeholder="/服务器/绝对路径" autocomplete="off" spellcheck="false">' +
+      '<input class="field dir-path-input" id="dirPathInput" placeholder="/绝对/路径" autocomplete="off" spellcheck="false">' +
       '<button class="btn dir-go-btn" type="button" id="dirGoBtn">前往</button>' +
       "</div>" +
       '<div class="dir-nav" id="dirNav">' +
@@ -951,8 +951,9 @@ function openWorkspaceBrowser(initialPath) {
 
   let parentPath = null;
 
-  async function loadDir(targetPath) {
+  async function loadDir(targetPath, { forceSyncInput = true } = {}) {
     const seq = ++loadSeq;
+    if (forceSyncInput) inputDirty = false;
     errorBox.hidden = true;
     errorBox.textContent = "";
     noteBox.hidden = true;
@@ -967,7 +968,7 @@ function openWorkspaceBrowser(initialPath) {
       if (seq !== loadSeq || !document.body.contains(modal.card)) return;
       currentPath = data.path || "";
       parentPath = data.parent || null;
-      input.value = currentPath;
+      if (!inputDirty) input.value = currentPath;
       upBtn.disabled = !parentPath;
       hiddenLabel.textContent = data.hiddenCount ? "隐藏目录 (" + data.hiddenCount + ")" : "隐藏目录";
 
@@ -1024,6 +1025,9 @@ function openWorkspaceBrowser(initialPath) {
     }
   }
 
+  input.addEventListener("input", () => {
+    inputDirty = true;
+  });
   goBtn.addEventListener("click", () => void loadDir(input.value.trim()));
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -1036,7 +1040,7 @@ function openWorkspaceBrowser(initialPath) {
   });
   hiddenCheck.addEventListener("change", () => {
     includeHidden = hiddenCheck.checked;
-    void loadDir(currentPath);
+    void loadDir(currentPath, { forceSyncInput: false });
   });
 
   void loadDir(currentPath);
@@ -1063,21 +1067,16 @@ function openWorkspacePicker() {
     ? '<div class="ws-menu-hint">启动提示：' + escapeHtml(state.workspaceError) + "</div>"
     : '<div class="ws-menu-hint">首次使用 Easy-Pi WebUI。选一个目录作为工作区，选择会保存在服务端配置中，以后自动记住。</div>';
   const nativePick = canUseNativeWorkspacePick();
-  const pickButtons = nativePick
-    ? '<div class="ws-modal-btns">' +
-      '<button class="picker-btn" type="button" id="workspacePickInModal">' + PICKER_LABEL + "</button>" +
-      '<button class="picker-btn secondary" type="button" id="workspaceBrowseInModal">' + BROWSE_LABEL + "</button>" +
-      "</div>"
-    : '<div style="margin-top:10px"><button class="picker-btn" type="button" id="workspaceBrowseInModal">' +
-      BROWSE_LABEL +
-      "</button></div>";
+  const pickButtonId = nativePick ? "workspacePickInModal" : "workspaceBrowseInModal";
 
   const modal = openModal({
     title: "选择工作目录",
     body:
       hint +
       '<input class="field" id="workspacePath" placeholder="/绝对/路径" autocomplete="off">' +
-      pickButtons +
+      '<div style="margin-top:10px"><button class="picker-btn" type="button" id="' + pickButtonId + '">' +
+      PICKER_LABEL +
+      "</button></div>" +
       recentHtml,
     actions: [
       { label: "取消" },
@@ -1187,16 +1186,15 @@ function openWorkspaceMenu() {
       "</div>"
     : '<div class="ws-menu-empty">还没有其他目录</div>';
   const nativePick = canUseNativeWorkspacePick();
-  const actionButtons = nativePick
-    ? '<button class="picker-btn" type="button" id="workspacePick">' + PICKER_LABEL + "</button>" +
-      '<button class="picker-btn secondary" type="button" id="workspaceBrowse">' + BROWSE_LABEL + "</button>"
-    : '<button class="picker-btn" type="button" id="workspaceBrowse">' + BROWSE_LABEL + "</button>";
+  const actionButton = nativePick
+    ? '<button class="picker-btn" type="button" id="workspacePick">' + PICKER_LABEL + "</button>"
+    : '<button class="picker-btn" type="button" id="workspaceBrowse">' + PICKER_LABEL + "</button>";
   const html =
     '<div class="ws-menu-head">' +
     '<div class="ws-menu-name">' + escapeHtml(basename(current) || current) + "</div>" +
     '<div class="ws-menu-path" title="' + escapeHtml(current) + '">' + escapeHtml(current) + "</div>" +
     "</div>" +
-    actionButtons +
+    actionButton +
     '<div class="ws-menu-hint">' +
     (state.streaming ? "当前会话会在后台继续，不会中断。" : "旧目录的会话不会丢。") +
     "</div>" +
@@ -1259,6 +1257,7 @@ async function switchToWorkspace(path) {
   if (!state.needsWorkspace && path === state.workspace) {
     toast("当前已经是这个目录");
     closeMenu();
+    dismissModal();
     return;
   }
   state.switching = true;
@@ -1267,6 +1266,7 @@ async function switchToWorkspace(path) {
     if (!state.needsWorkspace && data.workspace === state.workspace) {
       toast("当前已经是这个目录");
       closeMenu();
+      dismissModal();
       return;
     }
     rememberWorkspace(data.workspace);

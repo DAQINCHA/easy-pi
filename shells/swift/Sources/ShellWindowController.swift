@@ -199,11 +199,6 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
           text-overflow: ellipsis;
           white-space: nowrap;
         }
-        #easyPiHostSwitch .shell-host-caret {
-          flex: none;
-          font-size: 10px;
-          opacity: .75;
-        }
         #easyPiHostSwitch:hover,
         #easyPiHostSwitch:focus-visible {
           background: var(--bg-hover);
@@ -240,7 +235,7 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
               hostBtn.id = 'easyPiHostSwitch';
               hostBtn.type = 'button';
               hostBtn.setAttribute('aria-haspopup', 'menu');
-              hostBtn.innerHTML = '<span class="shell-host-dot"></span><span class="shell-host-name"></span><span class="shell-host-caret">▾</span>';
+              hostBtn.innerHTML = '<span class="shell-host-dot"></span><span class="shell-host-name"></span>';
               hostBtn.addEventListener('click', function (event) {
                 event.preventDefault();
                 event.stopPropagation();
