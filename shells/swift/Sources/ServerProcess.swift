@@ -5,12 +5,7 @@ enum ServerStartResult {
     case failed(String)
 }
 
-/// 管着 `node server.js` 这一个子进程。
-///
-/// 三种开局：
-/// - 端口上已经跑着本项目的服务（终端里 `npm start` 起的）→ 直接复用，退出时也不动它
-/// - 端口空着 → 起一个自己的，退出时发 SIGTERM 回收
-/// - 端口被别的程序占着 → 报错，不猜
+/// 管理 `node server.js` 子进程：端口已有本服务则复用，否则拉起并在退出时 SIGTERM 回收。
 final class ServerProcess {
     static let defaultPort = 30142
 
@@ -24,6 +19,7 @@ final class ServerProcess {
     private var finished = false
     private var completion: ((ServerStartResult) -> Void)?
     private var pollTimer: Timer?
+    private var pollInFlight = false
     private var deadline = Date.distantFuture
 
     init(directory: URL, port: Int) {
@@ -31,15 +27,8 @@ final class ServerProcess {
         self.port = port
     }
 
-    var baseURL: URL {
-        URL(string: "http://127.0.0.1:\(port)/")!
-    }
-
-    var isProcessRunning: Bool {
-        process?.isRunning ?? false
-    }
-
-    // MARK: - 启动
+    var baseURL: URL { URL(string: "http://127.0.0.1:\(port)/")! }
+    var isProcessRunning: Bool { process?.isRunning ?? false }
 
     func start(completion: @escaping (ServerStartResult) -> Void) {
         self.completion = completion
@@ -48,13 +37,7 @@ final class ServerProcess {
             guard let self else { return }
             let ours = Self.serverAnswers(self.port)
             DispatchQueue.main.async {
-                if ours {
-                    self.finish(.ready)
-                } else {
-                    // 端口空不空不猜，直接起。真被占了 node 自己会报 EADDRINUSE，
-                    // 那比任何试探都准。
-                    self.launch()
-                }
+                if ours { self.finish(.ready) } else { self.launch() }
             }
         }
     }
@@ -79,7 +62,6 @@ final class ServerProcess {
             guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
             DispatchQueue.main.async { self?.consume(text) }
         }
-
         task.terminationHandler = { [weak self] ended in
             DispatchQueue.main.async { self?.handleExit(status: ended.terminationStatus) }
         }
@@ -98,13 +80,9 @@ final class ServerProcess {
         startPolling()
     }
 
-    // MARK: - 就绪判断
-
     private func consume(_ text: String) {
         outputTail += text
-        if outputTail.count > 8000 {
-            outputTail = String(outputTail.suffix(4000))
-        }
+        if outputTail.count > 8000 { outputTail = String(outputTail.suffix(4000)) }
         guard !finished else { return }
         if outputTail.contains("listening on") {
             finish(.ready)
@@ -121,9 +99,14 @@ final class ServerProcess {
                 self.finish(.failed("等了 25 秒服务还没起来。\n\(self.tail())"))
                 return
             }
+            guard !self.pollInFlight else { return }
+            self.pollInFlight = true
             DispatchQueue.global(qos: .utility).async {
-                guard Self.serverAnswers(self.port) else { return }
-                DispatchQueue.main.async { self.finish(.ready) }
+                let ok = Self.serverAnswers(self.port)
+                DispatchQueue.main.async {
+                    self.pollInFlight = false
+                    if ok { self.finish(.ready) }
+                }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -137,8 +120,7 @@ final class ServerProcess {
 
     private func tail() -> String {
         let trimmed = outputTail.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "（服务没有输出任何内容）" }
-        return String(trimmed.suffix(800))
+        return trimmed.isEmpty ? "（服务没有输出任何内容）" : String(trimmed.suffix(800))
     }
 
     private func finish(_ result: ServerStartResult) {
@@ -151,50 +133,30 @@ final class ServerProcess {
         callback?(result)
     }
 
-    // MARK: - 退出
-
-    /// 只回收自己起的那个进程。先 SIGTERM，超时再 SIGKILL。
-    ///
-    /// 同步等待是故意的：AppKit 的「稍后退出」会在 `applicationShouldTerminate`
-    /// 返回后跑一个嵌套事件循环，主队列的异步回调在那里面不一定会执行，
-    /// 一等就卡死。退出时把主线程阻塞几秒可以接受。
     func stopAndWait(timeout: TimeInterval = 8) {
         pollTimer?.invalidate()
         pollTimer = nil
         pipe?.fileHandleForReading.readabilityHandler = nil
-
         guard let process, didSpawn, process.isRunning else { return }
-
         process.terminate()
         let limit = Date().addingTimeInterval(timeout)
-        while process.isRunning && Date() < limit {
-            usleep(100_000)
-        }
-        if process.isRunning {
-            kill(process.processIdentifier, SIGKILL)
-        }
+        while process.isRunning && Date() < limit { usleep(100_000) }
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
     }
 
-    // MARK: - 端口探测
-
-    /// 端口上有没有本项目自己的服务：能拿到页面，且页面里有项目名。
     private static func serverAnswers(_ port: Int) -> Bool {
         var ours = false
         let semaphore = DispatchSemaphore(value: 0)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 1.5
-        configuration.waitsForConnectivity = false
-        let session = URLSession(configuration: configuration)
-        let url = URL(string: "http://127.0.0.1:\(port)/")!
-
-        session.dataTask(with: url) { data, _, _ in
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 1.5
+        config.waitsForConnectivity = false
+        let session = URLSession(configuration: config)
+        session.dataTask(with: URL(string: "http://127.0.0.1:\(port)/")!) { data, _, _ in
             if let data, let text = String(data: data, encoding: .utf8) {
-                // 这是网页自己的标题（index.html 的 <title>），不是 App 名字，别跟着改
                 ours = text.contains("Easy-Pi WebUI")
             }
             semaphore.signal()
         }.resume()
-
         _ = semaphore.wait(timeout: .now() + 3)
         session.invalidateAndCancel()
         return ours

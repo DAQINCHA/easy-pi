@@ -1,5 +1,12 @@
 import Foundation
 
+func jsLiteral(_ text: String) -> String {
+    guard let data = try? JSONEncoder().encode(text), let json = String(data: data, encoding: .utf8) else {
+        return "\"\""
+    }
+    return json
+}
+
 enum HostKind: String, Codable {
     case local
     case remote
@@ -7,6 +14,7 @@ enum HostKind: String, Codable {
 
 struct HostProfile: Codable, Equatable {
     static let localId = "local"
+    static let localDefault = HostProfile(id: localId, name: "本机", kind: .local, urlString: "")
 
     var id: String
     var name: String
@@ -14,18 +22,7 @@ struct HostProfile: Codable, Equatable {
     var urlString: String
 
     var isLocal: Bool { kind == .local }
-
-    var remoteURL: URL? {
-        guard kind == .remote else { return nil }
-        return HostStore.normalizeURL(urlString)
-    }
-
-    static let localDefault = HostProfile(
-        id: localId,
-        name: "本机",
-        kind: .local,
-        urlString: ""
-    )
+    var remoteURL: URL? { kind == .remote ? HostStore.normalizeURL(urlString) : nil }
 }
 
 enum HostValidationError: LocalizedError {
@@ -42,8 +39,7 @@ enum HostValidationError: LocalizedError {
     }
 }
 
-/// 持久化保存用户配置的设备列表与上次连接的设备。
-/// 「本机」始终固定在第一位，不可删除；远程设备可自由增删改。
+/// 持久化保存用户配置的设备列表与上次连接的设备；「本机」固定在首位且不可删除。
 final class HostStore {
     static let hostsKey = "easyPiShellHostsV1"
     static let activeHostIdKey = "easyPiShellActiveHostIdV1"
@@ -54,17 +50,28 @@ final class HostStore {
         self.defaults = defaults
     }
 
+    private static func isValidRemote(_ host: HostProfile) -> Bool {
+        host.kind == .remote && !host.id.isEmpty && host.remoteURL != nil
+    }
+
+    private static func validate(name: String, rawURL: String) -> Result<(String, URL), HostValidationError> {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .failure(.emptyName) }
+        guard let normalized = normalizeURL(rawURL) else { return .failure(.invalidURL) }
+        return .success((trimmed, normalized))
+    }
+
     func loadHosts() -> [HostProfile] {
         var remotes: [HostProfile] = []
         if let data = defaults.data(forKey: Self.hostsKey),
            let decoded = try? JSONDecoder().decode([HostProfile].self, from: data) {
-            remotes = decoded.filter { $0.kind == .remote && !$0.id.isEmpty && $0.remoteURL != nil }
+            remotes = decoded.filter(Self.isValidRemote)
         }
         return [HostProfile.localDefault] + remotes
     }
 
     func saveRemotes(_ remotes: [HostProfile]) {
-        let clean = remotes.filter { $0.kind == .remote && !$0.id.isEmpty && $0.remoteURL != nil }
+        let clean = remotes.filter(Self.isValidRemote)
         if let data = try? JSONEncoder().encode(clean) {
             defaults.set(data, forKey: Self.hostsKey)
         }
@@ -83,51 +90,42 @@ final class HostStore {
         defaults.set(id, forKey: Self.activeHostIdKey)
     }
 
-    func host(withId id: String) -> HostProfile? {
-        loadHosts().first(where: { $0.id == id })
-    }
-
     func addRemote(name: String, rawURL: String) -> Result<HostProfile, HostValidationError> {
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { return .failure(.emptyName) }
-        guard let normalized = Self.normalizeURL(rawURL) else { return .failure(.invalidURL) }
-
-        let profile = HostProfile(
-            id: UUID().uuidString,
-            name: trimmedName,
-            kind: .remote,
-            urlString: normalized.absoluteString
-        )
-        let existing = loadHosts().filter { !$0.isLocal }
-        saveRemotes(existing + [profile])
-        return .success(profile)
+        switch Self.validate(name: name, rawURL: rawURL) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let (trimmedName, normalized)):
+            let profile = HostProfile(id: UUID().uuidString, name: trimmedName, kind: .remote, urlString: normalized.absoluteString)
+            let existing = loadHosts().filter { !$0.isLocal }
+            saveRemotes(existing + [profile])
+            return .success(profile)
+        }
     }
 
     func updateRemote(id: String, name: String, rawURL: String) -> Result<HostProfile, HostValidationError> {
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { return .failure(.emptyName) }
-        guard let normalized = Self.normalizeURL(rawURL) else { return .failure(.invalidURL) }
-
-        var remotes = loadHosts().filter { !$0.isLocal }
-        guard let index = remotes.firstIndex(where: { $0.id == id }) else {
-            return addRemote(name: trimmedName, rawURL: normalized.absoluteString)
+        switch Self.validate(name: name, rawURL: rawURL) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let (trimmedName, normalized)):
+            var remotes = loadHosts().filter { !$0.isLocal }
+            guard let index = remotes.firstIndex(where: { $0.id == id }) else {
+                return addRemote(name: trimmedName, rawURL: normalized.absoluteString)
+            }
+            remotes[index].name = trimmedName
+            remotes[index].urlString = normalized.absoluteString
+            saveRemotes(remotes)
+            return .success(remotes[index])
         }
-        remotes[index].name = trimmedName
-        remotes[index].urlString = normalized.absoluteString
-        saveRemotes(remotes)
-        return .success(remotes[index])
     }
 
     func removeRemote(id: String) {
-        let remotes = loadHosts().filter { !$0.isLocal && $0.id != id }
-        saveRemotes(remotes)
+        saveRemotes(loadHosts().filter { !$0.isLocal && $0.id != id })
         if defaults.string(forKey: Self.activeHostIdKey) == id {
             setActiveHostId(HostProfile.localId)
         }
     }
 
-    /// 把用户输入的地址规范化为合法的 http/https URL。
-    /// 未写协议时：.ts.net 域名默认补 https://，其余（局域网 IP / 主机名）默认补 http://。
+    /// 规范化 http/https URL：未写协议时 .ts.net 补 https://，其余补 http://。
     static func normalizeURL(_ raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -138,22 +136,17 @@ final class HostStore {
         } else {
             let hostPart = trimmed.split(separator: "/", maxSplits: 1).first.map(String.init) ?? trimmed
             let hostOnly = hostPart.split(separator: ":", maxSplits: 1).first.map(String.init)?.lowercased() ?? ""
-            let scheme = hostOnly.hasSuffix(".ts.net") ? "https://" : "http://"
-            candidate = scheme + trimmed
+            candidate = (hostOnly.hasSuffix(".ts.net") ? "https://" : "http://") + trimmed
         }
 
         guard var components = URLComponents(string: candidate),
               let scheme = components.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
-              let host = components.host,
-              !host.isEmpty else {
+              let host = components.host, !host.isEmpty else {
             return nil
         }
-
         components.scheme = scheme
-        if components.path.isEmpty {
-            components.path = "/"
-        }
+        if components.path.isEmpty { components.path = "/" }
         return components.url
     }
 }
