@@ -1,551 +1,319 @@
 /**
- * 用已有的 SSE / RPC 事件推导给人看的任务状态。
- * 纯函数：无 DOM、无网络、无依赖，方便 node:test 直接导入。
- * 不编造百分比或预计时间，也不把单个工具失败当成整轮失败。
+ * 纯函数任务状态推导（无 DOM / 无网络 / 无依赖）：
+ * 把 SSE / RPC 事件规约成人可读的阶段、提示和变更文件清单。
  */
 
 export const PHASE = Object.freeze({
-  IDLE: "idle",
-  THINKING: "thinking",
-  WRITING: "writing",
-  TOOL: "tool",
-  WAITING: "waiting",
-  WORKING: "working",
-  RETRYING: "retrying",
-  COMPLETED: "completed",
-  FAILED: "failed",
-  STOPPED: "stopped",
-  DISCONNECTED: "disconnected",
-  UNKNOWN: "unknown",
+  IDLE: "idle", THINKING: "thinking", WRITING: "writing", TOOL: "tool",
+  WAITING: "waiting", WORKING: "working", RETRYING: "retrying",
+  COMPLETED: "completed", FAILED: "failed", STOPPED: "stopped",
+  DISCONNECTED: "disconnected", UNKNOWN: "unknown",
 });
 
 const DIALOG_METHODS = new Set(["confirm", "select", "input", "editor"]);
-
+const BUSY_PHASES = new Set(["thinking", "writing", "tool", "working", "retrying"]);
+const TONE_MAP = {
+  thinking: "busy", writing: "busy", tool: "busy", working: "busy", retrying: "busy",
+  waiting: "wait", completed: "done", failed: "error", stopped: "stop",
+  disconnected: "warn", unknown: "warn", idle: "idle",
+};
+const WAIT_LABELS = { select: "等待你选择", input: "等待你输入", editor: "等待你编辑" };
 const TOOL_META = {
-  read: { verb: "读取文件", activity: (path) => (path ? "正在读取「" + path + "」" : "正在读取文件") },
-  write: { verb: "写入文件", activity: (path) => (path ? "正在写入「" + path + "」" : "正在写入文件") },
-  edit: { verb: "修改文件", activity: (path) => (path ? "正在修改「" + path + "」" : "正在修改文件") },
-  bash: { verb: "运行命令", activity: () => "正在运行命令" },
-  codemode: { verb: "运行脚本", activity: () => "正在运行脚本" },
-  grep: { verb: "搜索", activity: () => "正在搜索" },
-  glob: { verb: "查找文件", activity: () => "正在查找文件" },
-  ls: { verb: "查看目录", activity: () => "正在查看目录" },
-  find: { verb: "查找文件", activity: () => "正在查找文件" },
+  read: { verb: "读取文件", act: (p) => (p ? `正在读取「${p}」` : "正在读取文件") },
+  write: { verb: "写入文件", act: (p) => (p ? `正在写入「${p}」` : "正在写入文件") },
+  edit: { verb: "修改文件", act: (p) => (p ? `正在修改「${p}」` : "正在修改文件") },
+  bash: { verb: "运行命令", act: () => "正在运行命令" },
+  codemode: { verb: "运行脚本", act: () => "正在运行脚本" },
+  grep: { verb: "搜索", act: () => "正在搜索" },
+  glob: { verb: "查找文件", act: () => "正在查找文件" },
+  ls: { verb: "查看目录", act: () => "正在查看目录" },
+  find: { verb: "查找文件", act: () => "正在查找文件" },
 };
 
 export function clipText(text, limit) {
-  const value = String(text || "").replace(/\s+/g, " ").trim();
-  if (!value) return "";
-  if (value.length <= limit) return value;
-  return value.slice(0, limit).replace(/[，,。.；;：:\s]+$/, "") + "…";
+  const v = String(text || "").replace(/\s+/g, " ").trim();
+  if (!v || v.length <= limit) return v;
+  return v.slice(0, limit).replace(/[，,。.；;：:\s]+$/, "") + "…";
 }
 
-/**
- * 把「状态码 + JSON 外壳」的报错原文还原成人话。
- * 例：`402: {"code":"401008","message":"..."}` → `402: ...`
- */
 export function extractErrorText(raw) {
   const text = String(raw || "");
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
+  const start = text.indexOf("{"), end = text.lastIndexOf("}");
   if (start < 0 || end <= start) return raw;
   let parsed;
-  try {
-    parsed = JSON.parse(text.slice(start, end + 1));
-  } catch (error) {
-    return raw;
-  }
-  if (!parsed || typeof parsed !== "object" || typeof parsed.message !== "string") return raw;
-  const prefix = text.slice(0, start).trim();
-  return prefix ? prefix + " " + parsed.message : parsed.message;
+  try { parsed = JSON.parse(text.slice(start, end + 1)); } catch { return raw; }
+  if (!parsed || typeof parsed !== "object") return raw;
+  const msg = [parsed.message, parsed.error, parsed.error?.message].find((v) => typeof v === "string" && v.trim())?.trim() || "";
+  if (!msg) return raw;
+  return [text.slice(0, start).trim(), msg, text.slice(end + 1).trim()].filter(Boolean).join(" ");
 }
 
 export function baseName(path) {
-  const normalized = String(path || "").replace(/\\/g, "/");
-  const slash = normalized.lastIndexOf("/");
-  const name = slash >= 0 ? normalized.slice(slash + 1) : normalized;
-  return name || String(path || "");
+  const norm = String(path || "").replace(/\\/g, "/");
+  const slash = norm.lastIndexOf("/");
+  return (slash >= 0 ? norm.slice(slash + 1) : norm) || String(path || "");
 }
 
 export function toolPathOf(toolOrArgs) {
   if (!toolOrArgs || typeof toolOrArgs !== "object") return "";
   const args = toolOrArgs.args || toolOrArgs.arguments || toolOrArgs;
-  if (!args || typeof args !== "object") return "";
-  return typeof args.path === "string" ? args.path : "";
+  return typeof args?.path === "string" ? args.path : "";
 }
 
-export function isFileChangingTool(name) {
-  return name === "edit" || name === "write";
-}
+export const isFileChangingTool = (name) => name === "edit" || name === "write";
+export const waitingLabel = (w) => WAIT_LABELS[w?.method] || "等待你确认";
 
 export function toolVerb(name) {
-  const value = String(name || "");
-  if (TOOL_META[value]) return TOOL_META[value].verb;
-  if (value.startsWith("mcp__")) {
-    const rest = value.slice(5);
-    return rest ? "使用扩展「" + rest + "」" : "使用扩展工具";
-  }
-  return value ? "使用工具「" + value + "」" : "使用工具";
+  const v = String(name || "");
+  if (TOOL_META[v]) return TOOL_META[v].verb;
+  if (v.startsWith("mcp__")) return v.slice(5) ? `使用扩展「${v.slice(5)}」` : "使用扩展工具";
+  return v ? `使用工具「${v}」` : "使用工具";
 }
 
 export function toolActivity(tool) {
-  const name = String((tool && tool.name) || "");
-  const path = baseName(toolPathOf(tool));
-  if (TOOL_META[name]) return TOOL_META[name].activity(path);
+  const name = String(tool?.name || "");
+  if (TOOL_META[name]) return TOOL_META[name].act(baseName(toolPathOf(tool)));
   if (name.startsWith("mcp__")) return "正在" + toolVerb(name);
-  return name ? "正在使用工具「" + name + "」" : "正在使用工具";
-}
-
-export function waitingLabel(waiting) {
-  const method = waiting && waiting.method;
-  if (method === "select") return "等待你选择";
-  if (method === "input") return "等待你输入";
-  if (method === "editor") return "等待你编辑";
-  return "等待你确认";
+  return name ? `正在使用工具「${name}」` : "正在使用工具";
 }
 
 export function createTaskState(sessionKey = null) {
   return {
-    sessionKey,
-    connection: "idle",
-    replaying: false,
-    streaming: false,
-    thinking: false,
-    writing: false,
-    retrying: false,
-    retryNote: "",
-    tools: {},
-    waiting: null,
-    aborted: false,
-    agentError: "",
-    turnFiles: [],
-    queue: 0,
-    settledKind: null,
-    settledFresh: false,
-    processExit: null,
-    phase: PHASE.IDLE,
+    sessionKey, connection: "idle", replaying: false, streaming: false,
+    thinking: false, writing: false, retrying: false, retryNote: "",
+    tools: {}, waiting: null, aborted: false, agentError: "",
+    turnFiles: [], queue: 0, settledKind: null, settledFresh: false,
+    processExit: null, phase: PHASE.IDLE,
   };
 }
 
-function cloneState(state) {
-  return {
-    ...state,
-    tools: { ...state.tools },
-    turnFiles: Array.isArray(state.turnFiles) ? state.turnFiles.slice() : [],
-    waiting: state.waiting ? { ...state.waiting } : null,
-    processExit: state.processExit ? { ...state.processExit } : null,
-  };
+const cloneState = (s) => ({
+  ...s,
+  tools: { ...s.tools },
+  turnFiles: Array.isArray(s.turnFiles) ? s.turnFiles.slice() : [],
+  waiting: s.waiting ? { ...s.waiting } : null,
+  processExit: s.processExit ? { ...s.processExit } : null,
+});
+
+const addTurnFile = (next, path) => { if (typeof path === "string" && path && !next.turnFiles.includes(path)) next.turnFiles.push(path); };
+
+function runningTools(s) {
+  const out = [];
+  for (const k in s.tools) if (s.tools[k]?.running) out.push(s.tools[k]);
+  return out;
 }
 
-function addTurnFile(next, path) {
-  if (typeof path !== "string" || !path) return;
-  if (!next.turnFiles.includes(path)) next.turnFiles.push(path);
-}
-
-function runningTools(state) {
-  return Object.values(state.tools).filter((tool) => tool && tool.running);
-}
-
-function failedToolCount(state) {
-  return Object.values(state.tools).filter((tool) => tool && tool.isError && !tool.running).length;
+function failedToolCount(s) {
+  let n = 0;
+  for (const k in s.tools) if (s.tools[k]?.isError && !s.tools[k].running) n += 1;
+  return n;
 }
 
 function setTool(next, id, patch) {
   const key = String(id || "");
   if (!key) return;
-  const prev = next.tools[key] || { id: key, name: "", args: {}, running: false, isError: false };
-  next.tools[key] = { ...prev, ...patch, id: key };
+  next.tools[key] = { id: key, name: "", args: {}, running: false, isError: false, ...(next.tools[key] || {}), ...patch, id: key };
 }
 
-export function derivePhase(state) {
-  if (state.connection === "down" || state.connection === "reconnecting") {
-    return PHASE.DISCONNECTED;
+export function derivePhase(s) {
+  if (s.connection === "down" || s.connection === "reconnecting") return PHASE.DISCONNECTED;
+  if (s.waiting && (!s.settledKind || s.streaming)) return PHASE.WAITING;
+  if (s.streaming) {
+    if (s.retrying) return PHASE.RETRYING;
+    for (const k in s.tools) if (s.tools[k]?.running) return PHASE.TOOL;
+    if (s.thinking && !s.writing) return PHASE.THINKING;
+    return s.writing ? PHASE.WRITING : PHASE.WORKING;
   }
-  if (state.waiting && (!state.settledKind || state.streaming)) {
-    return PHASE.WAITING;
-  }
-  if (state.streaming) {
-    if (state.retrying) return PHASE.RETRYING;
-    if (runningTools(state).length) return PHASE.TOOL;
-    if (state.thinking && !state.writing) return PHASE.THINKING;
-    if (state.writing) return PHASE.WRITING;
-    return PHASE.WORKING;
-  }
-  if (state.settledKind === "stopped" || state.aborted) return PHASE.STOPPED;
-  if (state.settledKind === "failed" || (state.agentError && state.settledKind)) return PHASE.FAILED;
-  if (state.settledKind === "completed") return PHASE.COMPLETED;
-  if (state.processExit && !state.processExit.intentional && !state.settledKind) return PHASE.FAILED;
+  if (s.settledKind === "stopped" || s.aborted) return PHASE.STOPPED;
+  if (s.settledKind === "failed" || (s.agentError && s.settledKind)) return PHASE.FAILED;
+  if (s.settledKind === "completed") return PHASE.COMPLETED;
+  if (s.processExit && !s.processExit.intentional && !s.settledKind) return PHASE.FAILED;
   return PHASE.IDLE;
 }
 
 function applyAssistantEvent(next, ev) {
-  if (!ev || !ev.type) return;
-  switch (ev.type) {
-    case "thinking_start":
-    case "thinking_delta":
-      next.thinking = true;
-      break;
-    case "thinking_end":
-      next.thinking = false;
-      break;
-    case "text_start":
-    case "text_delta":
-      next.writing = true;
-      next.thinking = false;
-      break;
-    case "text_end":
-      next.writing = false;
-      break;
-    case "toolcall_start":
-      next.thinking = false;
-      setTool(next, ev.id, { name: ev.toolName || ev.name || "", running: true, isError: false });
-      break;
-    case "toolcall_end":
-      if (ev.toolCall) {
-        const call = ev.toolCall;
-        const args = call.arguments || {};
-        setTool(next, call.id || ev.id, { name: call.name || "", args, running: true, isError: false });
-        if (isFileChangingTool(call.name)) addTurnFile(next, args.path);
-      }
-      break;
-    default:
-      break;
+  const t = ev?.type;
+  if (t === "thinking_start" || t === "thinking_delta") next.thinking = true;
+  else if (t === "thinking_end") next.thinking = false;
+  else if (t === "text_start" || t === "text_delta") { next.writing = true; next.thinking = false; }
+  else if (t === "text_end") next.writing = false;
+  else if (t === "toolcall_start") { next.thinking = false; setTool(next, ev.id, { name: ev.toolName || ev.name || "", running: true, isError: false }); }
+  else if (t === "toolcall_end" && ev.toolCall) {
+    const call = ev.toolCall, args = call.arguments || {};
+    if (ev.id && call.id && String(ev.id) !== String(call.id)) delete next.tools[String(ev.id)];
+    setTool(next, call.id || ev.id, { name: call.name || "", args, running: true, isError: false });
+    if (isFileChangingTool(call.name)) addTurnFile(next, args.path);
   }
 }
 
-export function collectTurnFiles(messages, options) {
-  const opts = options || {};
+export function collectTurnFiles(messages, options = {}) {
   const list = Array.isArray(messages) ? messages : [];
   let start = 0;
-  if (opts.onlyLastTurn !== false) {
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-      if (list[i] && list[i].role === "user") {
-        start = i;
-        break;
-      }
-    }
+  if (options.onlyLastTurn !== false) {
+    for (let i = list.length - 1; i >= 0; i -= 1) if (list[i]?.role === "user") { start = i; break; }
   }
   const files = [];
   for (let i = start; i < list.length; i += 1) {
-    const message = list[i];
-    if (!message) continue;
-    if (message.role === "user" && i !== start) break;
-    const blocks = Array.isArray(message.content) ? message.content : [];
-    for (const block of blocks) {
-      if (!block) continue;
-      const type = block.type;
-      if (type !== "toolCall" && type !== "tool_use" && type !== "toolcall") continue;
-      const name = block.name || block.toolName || "";
-      const path = toolPathOf(block);
-      if (isFileChangingTool(name) && path && !files.includes(path)) files.push(path);
+    const m = list[i];
+    if (!m) continue;
+    if (m.role === "user" && i !== start) break;
+    for (const b of Array.isArray(m.content) ? m.content : []) {
+      if (!b || (b.type !== "toolCall" && b.type !== "tool_use" && b.type !== "toolcall")) continue;
+      const p = toolPathOf(b);
+      if (isFileChangingTool(b.name || b.toolName || "") && p && !files.includes(p)) files.push(p);
     }
   }
   return files;
 }
 
-function hydrateInto(base, snapshot) {
-  const snap = snapshot || {};
-  const key = snap.key || base.sessionKey;
-  const next = createTaskState(key);
-  next.connection = base.connection && base.connection !== "idle" ? base.connection : "open";
-  next.replaying = false;
-  next.streaming = Boolean(snap.state && snap.state.isStreaming);
-  const pending = (snap.pendingUi || []).filter((item) => item && DIALOG_METHODS.has(item.method));
-  if (pending.length) {
-    const last = pending[pending.length - 1];
-    next.waiting = { id: last.id, method: last.method, title: last.title || "" };
-  }
-  next.turnFiles = collectTurnFiles(snap.messages || [], { onlyLastTurn: true });
-  return next;
-}
+const finalize = (s) => { s.phase = derivePhase(s); return s; };
 
-function finalize(state) {
-  state.phase = derivePhase(state);
-  return state;
-}
+const ASSISTANT_SUBTYPES = new Set(["thinking_start", "thinking_delta", "thinking_end", "text_start", "text_delta", "text_end", "toolcall_start", "toolcall_end"]);
 
 export function reduceTaskState(state, event) {
-  if (!event || !event.type) return state || createTaskState();
-  const current = state || createTaskState();
-  const next = cloneState(current);
+  if (!event?.type) return state || createTaskState();
+  const cur = state || createTaskState();
+  const t = event.type;
 
-  switch (event.type) {
-    case "__session": {
-      const fresh = createTaskState(event.key || event.sessionKey || null);
-      fresh.connection = current.connection;
-      fresh.replaying = current.replaying;
-      return finalize(fresh);
-    }
-    case "__replay":
-      next.replaying = Boolean(event.on);
-      break;
-    case "__connection":
-      next.connection = event.status || "idle";
-      if (event.status === "reconnecting") next.replaying = true;
-      break;
-    case "__ui_resolved":
-      if (!next.waiting || !event.id || next.waiting.id === event.id) {
-        next.waiting = null;
-      }
-      break;
-    case "__hydrate": {
-      const snap = event.snapshot || event;
-      const same = (snap.key || null) === next.sessionKey;
-      const preserved = same
-        ? {
-            settledKind: next.settledKind,
-            settledFresh: false,
-            agentError: next.agentError,
-            aborted: next.aborted,
-            turnFiles: next.turnFiles,
-            tools: next.tools,
-          }
-        : null;
-      const hydrated = hydrateInto(next, snap);
-      if (preserved) {
-        if (!hydrated.turnFiles.length) hydrated.turnFiles = preserved.turnFiles.slice();
-        hydrated.tools = { ...preserved.tools };
-        hydrated.settledFresh = false;
-        if (!hydrated.streaming) {
-          hydrated.settledKind = preserved.settledKind;
-          hydrated.agentError = preserved.agentError;
-          hydrated.aborted = preserved.aborted;
-        }
-      }
-      return finalize(hydrated);
-    }
-    case "agent_start":
-      next.streaming = true;
-      next.thinking = false;
-      next.writing = false;
-      next.retrying = false;
-      next.retryNote = "";
-      next.tools = {};
-      next.waiting = null;
-      next.aborted = false;
-      next.agentError = "";
-      next.turnFiles = [];
-      next.settledKind = null;
-      next.settledFresh = false;
-      next.processExit = null;
-      break;
-    case "message_update":
-      applyAssistantEvent(next, event.assistantMessageEvent || event.update || event);
-      break;
-    case "thinking_start":
-    case "thinking_delta":
-    case "thinking_end":
-    case "text_start":
-    case "text_delta":
-    case "text_end":
-    case "toolcall_start":
-    case "toolcall_end":
-      applyAssistantEvent(next, event);
-      break;
-    case "message_end":
-      if (event.message && event.message.role === "assistant") {
-        next.thinking = false;
-        next.writing = false;
-        const message = event.message;
-        if (message.stopReason === "error" || message.errorMessage) {
-          next.agentError = clipText(extractErrorText(message.errorMessage || "模型请求失败"), 300);
-        }
-      }
-      break;
-    case "tool_execution_start": {
-      const name = event.toolName || event.name || "";
-      const args = event.args || {};
-      setTool(next, event.toolCallId || event.id, { name, args, running: true, isError: false });
-      if (isFileChangingTool(name)) addTurnFile(next, args.path);
-      next.thinking = false;
-      break;
-    }
-    case "tool_execution_end": {
-      const id = event.toolCallId || event.id;
-      const prev = id ? next.tools[id] : null;
-      setTool(next, id, {
-        running: false,
-        isError: Boolean(event.isError),
-        name: (prev && prev.name) || event.toolName || "",
-      });
-      break;
-    }
-    case "agent_settled":
-      next.streaming = false;
-      next.thinking = false;
-      next.writing = false;
-      next.retrying = false;
-      next.retryNote = "";
-      next.aborted = Boolean(event.aborted);
-      next.queue = 0;
-      if (next.aborted) {
-        next.settledKind = "stopped";
-        next.agentError = "";
-      } else if (next.agentError) {
-        next.settledKind = "failed";
-      } else {
-        next.settledKind = "completed";
-      }
-      next.settledFresh = !next.replaying;
-      break;
-    case "queue_update": {
-      const steering = Array.isArray(event.steering) ? event.steering.length : 0;
-      const follow = Array.isArray(event.followUp) ? event.followUp.length : 0;
-      next.queue = steering + follow;
-      break;
-    }
-    case "auto_retry_start":
-      next.retrying = true;
-      next.retryNote = event.maxAttempts
-        ? "请求失败，正在重试（" + event.attempt + "/" + event.maxAttempts + "）"
-        : "请求失败，正在重试…";
-      break;
-    case "auto_retry_end":
-      next.retrying = false;
-      next.retryNote = "";
-      if (event.success === false) {
-        next.agentError = clipText(extractErrorText(event.finalError || "重试失败"), 300);
-      } else if (event.success === true) {
-        next.agentError = "";
-      }
-      break;
-    case "extension_ui_request":
-      if (DIALOG_METHODS.has(event.method)) {
-        next.waiting = { id: event.id, method: event.method, title: event.title || "" };
-      }
-      break;
-    case "bridge_exit":
-      next.streaming = false;
-      next.thinking = false;
-      next.writing = false;
-      next.retrying = false;
-      next.processExit = { intentional: Boolean(event.intentional), code: event.code ?? null };
-      if (!event.intentional && !next.settledKind) {
-        next.agentError = next.agentError || "助手进程已退出";
-        next.settledKind = "failed";
-        next.settledFresh = !next.replaying;
-      }
-      break;
-    default:
-      return current;
+  // Zero-allocation fast path for high-frequency streaming deltas with unchanged flags.
+  if (t === "message_update" || ASSISTANT_SUBTYPES.has(t)) {
+    const ev = t === "message_update" ? (event.assistantMessageEvent || event.update || event) : event;
+    const st = ev?.type;
+    if (!ASSISTANT_SUBTYPES.has(st)) return cur;
+    if ((st === "text_delta" || st === "text_start") && cur.writing && !cur.thinking) return cur;
+    if ((st === "thinking_delta" || st === "thinking_start") && cur.thinking) return cur;
+    const next = cloneState(cur);
+    applyAssistantEvent(next, ev);
+    return finalize(next);
   }
 
+  if (t === "__session") {
+    const fresh = createTaskState(event.key || event.sessionKey || null);
+    fresh.connection = cur.connection;
+    fresh.replaying = cur.replaying;
+    return finalize(fresh);
+  }
+  if (t === "__hydrate") {
+    const snap = event.snapshot || event;
+    const same = event.sameSession === true || (snap.key || null) === cur.sessionKey;
+    const hydrated = createTaskState(snap.key || cur.sessionKey);
+    hydrated.connection = cur.connection && cur.connection !== "idle" ? cur.connection : "open";
+    hydrated.streaming = Boolean(snap.state?.isStreaming);
+    const pending = (snap.pendingUi || []).filter((i) => i && DIALOG_METHODS.has(i.method));
+    if (pending.length) {
+      const last = pending[pending.length - 1];
+      hydrated.waiting = { id: last.id, method: last.method, title: last.title || "" };
+    }
+    hydrated.turnFiles = collectTurnFiles(snap.messages || [], { onlyLastTurn: true });
+    if (same) {
+      if (!hydrated.turnFiles.length) hydrated.turnFiles = cur.turnFiles.slice();
+      const finishedIds = new Set();
+      for (const m of snap.messages || []) if (m?.role === "toolResult" && (m.toolCallId || m.id)) finishedIds.add(String(m.toolCallId || m.id));
+      for (const [tid, tool] of Object.entries(cur.tools || {})) hydrated.tools[tid] = finishedIds.has(tid) ? { ...tool, running: false } : tool;
+      if (!hydrated.streaming) { hydrated.settledKind = cur.settledKind; hydrated.agentError = cur.agentError; hydrated.aborted = cur.aborted; }
+    }
+    return finalize(hydrated);
+  }
+
+  const next = cloneState(cur);
+  if (t === "__replay") next.replaying = Boolean(event.on);
+  else if (t === "__connection") { next.connection = event.status || "idle"; if (event.status === "reconnecting") next.replaying = true; }
+  else if (t === "__ui_resolved") { if (!next.waiting || !event.id || next.waiting.id === event.id) next.waiting = null; }
+  else if (t === "agent_start") {
+    Object.assign(next, { streaming: true, thinking: false, writing: false, retrying: false, retryNote: "", tools: {}, waiting: null, aborted: false, agentError: "", turnFiles: [], settledKind: null, settledFresh: false, processExit: null });
+  } else if (t === "message_end") {
+    if (event.message?.role === "assistant") {
+      next.thinking = false; next.writing = false;
+      next.agentError = (event.message.stopReason === "error" || event.message.errorMessage)
+        ? clipText(extractErrorText(event.message.errorMessage || "模型请求失败"), 300)
+        : "";
+    }
+  } else if (t === "tool_execution_start") {
+    const name = event.toolName || event.name || "", args = event.args || {};
+    setTool(next, event.toolCallId || event.id, { name, args, running: true, isError: false });
+    if (isFileChangingTool(name)) addTurnFile(next, args.path);
+    next.thinking = false;
+  } else if (t === "tool_execution_end") {
+    const id = event.toolCallId || event.id;
+    setTool(next, id, { running: false, isError: Boolean(event.isError), name: next.tools[id]?.name || event.toolName || "" });
+  } else if (t === "agent_settled") {
+    Object.assign(next, { streaming: false, thinking: false, writing: false, retrying: false, retryNote: "", aborted: Boolean(event.aborted), queue: 0 });
+    if (next.aborted) { next.settledKind = "stopped"; next.agentError = ""; }
+    else next.settledKind = next.agentError ? "failed" : "completed";
+    next.settledFresh = !next.replaying;
+  } else if (t === "queue_update") {
+    next.queue = (Array.isArray(event.steering) ? event.steering.length : 0) + (Array.isArray(event.followUp) ? event.followUp.length : 0);
+  } else if (t === "auto_retry_start") {
+    next.retrying = true;
+    next.retryNote = event.maxAttempts ? `请求失败，正在重试（${event.attempt}/${event.maxAttempts}）` : "请求失败，正在重试…";
+  } else if (t === "auto_retry_end") {
+    next.retrying = false; next.retryNote = "";
+    if (event.success === false) next.agentError = clipText(extractErrorText(event.finalError || "重试失败"), 300);
+    else if (event.success === true) next.agentError = "";
+  } else if (t === "extension_ui_request") {
+    if (DIALOG_METHODS.has(event.method)) next.waiting = { id: event.id, method: event.method, title: event.title || "" };
+  } else if (t === "bridge_exit") {
+    Object.assign(next, { streaming: false, thinking: false, writing: false, retrying: false, waiting: null, processExit: { intentional: Boolean(event.intentional), code: event.code ?? null } });
+    if (!event.intentional && !next.settledKind) {
+      next.agentError = next.agentError || "助手进程已退出";
+      next.settledKind = "failed";
+      next.settledFresh = !next.replaying;
+    }
+  } else return cur;
   return finalize(next);
 }
 
-export function reduceAll(events, initial) {
-  return (events || []).reduce((state, event) => reduceTaskState(state, event), initial || createTaskState());
-}
+export const reduceAll = (events, initial) => (events || []).reduce((s, e) => reduceTaskState(s, e), initial || createTaskState());
 
 export function describeTask(state) {
-  const current = state || createTaskState();
-  const phase = current.phase || derivePhase(current);
-  const files = Array.isArray(current.turnFiles) ? current.turnFiles : [];
-  const failedTools = failedToolCount(current);
-  const live = phase === "waiting" || phase === "failed" || phase === "disconnected" ? "assertive" : "polite";
-  const showSpinner = ["thinking", "writing", "tool", "working", "retrying"].includes(phase);
-  const toneMap = {
-    thinking: "busy",
-    writing: "busy",
-    tool: "busy",
-    working: "busy",
-    retrying: "busy",
-    waiting: "wait",
-    completed: "done",
-    failed: "error",
-    stopped: "stop",
-    disconnected: "warn",
-    unknown: "warn",
-    idle: "idle",
-  };
-  const tone = toneMap[phase] || "idle";
-
+  const cur = state || createTaskState();
+  const phase = cur.phase || derivePhase(cur);
+  const files = Array.isArray(cur.turnFiles) ? cur.turnFiles : [];
+  const failedTools = failedToolCount(cur);
   let label = "";
-  switch (phase) {
-    case PHASE.THINKING:
-      label = "正在思考";
-      break;
-    case PHASE.WRITING:
-      label = "正在写回复";
-      break;
-    case PHASE.TOOL: {
-      const running = runningTools(current);
-      if (running.length === 1) label = toolActivity(running[0]);
-      else if (running.length > 1) {
-        label = "正在同时处理 " + running.length + " 项（" + running.map((tool) => toolVerb(tool.name)).join("、") + "）";
-      } else {
-        label = "正在使用工具";
-      }
-      break;
-    }
-    case PHASE.WAITING:
-      label = waitingLabel(current.waiting);
-      break;
-    case PHASE.RETRYING:
-      label = current.retryNote || "请求失败，正在重试…";
-      break;
-    case PHASE.WORKING:
-      label = "正在处理你的请求";
-      break;
-    case PHASE.COMPLETED:
-      label = "已完成";
-      break;
-    case PHASE.FAILED:
-      label = current.agentError ? "没有完成：" + current.agentError : "没有完成";
-      break;
-    case PHASE.STOPPED:
-      label = "已停止";
-      break;
-    case PHASE.DISCONNECTED:
-      if (current.connection === "reconnecting") label = "连接已断开，正在重连…任务状态可能不是最新的";
-      else if (current.connection === "down") label = "后端未连接，任务状态可能不是最新的";
-      else label = "连接已断开，任务状态可能不是最新的";
-      break;
-    case PHASE.UNKNOWN:
-      label = "状态未知";
-      break;
-    default:
-      label = "";
-  }
+  if (phase === PHASE.THINKING) label = "正在思考";
+  else if (phase === PHASE.WRITING) label = "正在写回复";
+  else if (phase === PHASE.TOOL) {
+    const running = runningTools(cur);
+    label = running.length === 1 ? toolActivity(running[0])
+      : running.length > 1 ? `正在同时处理 ${running.length} 项（${running.map((t) => toolVerb(t.name)).join("、")}）`
+      : "正在使用工具";
+  } else if (phase === PHASE.WAITING) label = waitingLabel(cur.waiting);
+  else if (phase === PHASE.RETRYING) label = cur.retryNote || "请求失败，正在重试…";
+  else if (phase === PHASE.WORKING) label = "正在处理你的请求";
+  else if (phase === PHASE.COMPLETED) label = "已完成";
+  else if (phase === PHASE.FAILED) label = cur.agentError ? "没有完成：" + cur.agentError : "没有完成";
+  else if (phase === PHASE.STOPPED) label = "已停止";
+  else if (phase === PHASE.DISCONNECTED) {
+    label = cur.connection === "reconnecting" ? "连接已断开，正在重连…任务状态可能不是最新的"
+      : cur.connection === "down" ? "后端未连接，任务状态可能不是最新的"
+      : "连接已断开，任务状态可能不是最新的";
+  } else if (phase === PHASE.UNKNOWN) label = "状态未知";
 
   let summary = "";
   if (phase === PHASE.COMPLETED) {
-    summary = "已完成。";
-    if (files.length) summary += "改了 " + files.length + " 个文件，点下面的文件名可预览或下载。";
-    if (failedTools) summary += "其中有 " + failedTools + " 个步骤没有成功。";
+    summary = "已完成。" + (files.length ? `改了 ${files.length} 个文件，点下面的文件名可预览或下载。` : "") + (failedTools ? `其中有 ${failedTools} 个步骤没有成功。` : "");
   } else if (phase === PHASE.FAILED) {
-    summary = current.agentError ? "没有完成：" + current.agentError + "。" : "没有完成。";
-    if (files.length) summary += "已改的 " + files.length + " 个文件仍可在下面预览或下载。";
+    summary = (cur.agentError ? `没有完成：${cur.agentError}。` : "没有完成。") + (files.length ? `已改的 ${files.length} 个文件仍可在下面预览或下载。` : "");
   } else if (phase === PHASE.STOPPED) {
-    summary = "已停止。";
-    if (files.length) summary += "已改的 " + files.length + " 个文件仍可在下面预览或下载。";
+    summary = "已停止。" + (files.length ? `已改的 ${files.length} 个文件仍可在下面预览或下载。` : "");
   }
 
   return {
-    phase,
-    label,
-    tone,
-    live,
-    showSpinner,
-    summary,
-    files,
-    settledFresh: Boolean(
-      current.settledFresh && (phase === PHASE.COMPLETED || phase === PHASE.FAILED || phase === PHASE.STOPPED),
-    ),
+    phase, label, tone: TONE_MAP[phase] || "idle",
+    live: phase === "waiting" || phase === "failed" || phase === "disconnected" ? "assertive" : "polite",
+    showSpinner: BUSY_PHASES.has(phase), summary, files,
+    settledFresh: Boolean(cur.settledFresh && (phase === PHASE.COMPLETED || phase === PHASE.FAILED || phase === PHASE.STOPPED)),
     waiting: phase === PHASE.WAITING,
   };
 }
 
-export function connectionLabel(state, extras) {
-  const opts = extras || {};
-  if (opts.needsWorkspace) return "请先选择工作目录";
-  const connection = state && state.connection;
-  if (connection === "open") return "已连接";
-  if (connection === "reconnecting") return "连接中断，正在重连…";
-  if (connection === "down" || opts.bootError) return "后端未连接";
+export function connectionLabel(state, extras = {}) {
+  if (extras.needsWorkspace) return "请先选择工作目录";
+  if (state?.connection === "open") return "已连接";
+  if (state?.connection === "reconnecting") return "连接中断，正在重连…";
+  if (state?.connection === "down" || extras.bootError) return "后端未连接";
   return "";
 }
 
-export function shouldNotifyDone(state) {
-  return Boolean(state && state.settledFresh && state.settledKind === "completed" && !state.replaying);
-}
+export const shouldNotifyDone = (s) => Boolean(s?.settledFresh && s.settledKind === "completed" && !s.replaying);
