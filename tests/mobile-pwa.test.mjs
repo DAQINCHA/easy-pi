@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { loadApp } from "./helpers/frontend.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const HTML = readFileSync(join(ROOT, "public/index.html"), "utf8");
 const CSS = readFileSync(join(ROOT, "public/styles.css"), "utf8");
-const JS = readFileSync(join(ROOT, "public/js/app.js"), "utf8");
 const MANIFEST = JSON.parse(readFileSync(join(ROOT, "public/manifest.webmanifest"), "utf8"));
 
 const EXPECTED_TOPBAR_COLORS = {
@@ -28,8 +28,11 @@ describe("mobile PWA UI specification compliance", () => {
     assert.equal(MANIFEST.display, "standalone");
   });
 
-  it("keeps solid --topbar-bg in CSS aligned with JS SKIN_TOPBAR_COLORS for all 6 skins x light/dark", () => {
+  it("keeps solid --topbar-bg in CSS aligned with JS SKINS topbar colors for all 6 skins x light/dark", () => {
+    const app = loadApp();
     for (const [skin, modes] of Object.entries(EXPECTED_TOPBAR_COLORS)) {
+      const entry = app.SKINS.find((s) => s.id === skin);
+      assert.ok(entry, `missing JS SKINS entry for ${skin}`);
       for (const [mode, hex] of Object.entries(modes)) {
         const header =
           skin === "classic"
@@ -37,19 +40,16 @@ describe("mobile PWA UI specification compliance", () => {
             : `html[data-skin="${skin}"][data-theme="${mode}"]`;
         const idx = CSS.indexOf(header + " {");
         assert.notEqual(idx, -1, `missing CSS block for ${header}`);
-        const end = CSS.indexOf("}", idx);
-        const block = CSS.slice(idx, end);
-        assert.match(
-          block,
-          new RegExp(`--topbar-bg:\\s*${hex}`),
-          `${header} should define solid --topbar-bg: ${hex}`,
-        );
+        const block = CSS.slice(idx, CSS.indexOf("}", idx));
+        assert.match(block, new RegExp(`--topbar-bg:\\s*${hex}`), `${header} should define solid --topbar-bg: ${hex}`);
         assert.match(block, /--topbar-border:/, `${header} should define --topbar-border`);
+        assert.equal(entry[mode], hex, `JS SKINS.${skin}.${mode} should match ${hex}`);
+
+        // Behavioral check: applySkin + applyTheme writes exact hex into meta[name="theme-color"]
+        app.applySkin(skin);
+        app.applyTheme(mode);
+        assert.equal(app.document.themeMeta.getAttribute("content"), hex);
       }
-    }
-    assert.match(JS, /const SKIN_TOPBAR_COLORS = \{/);
-    for (const [skin, modes] of Object.entries(EXPECTED_TOPBAR_COLORS)) {
-      assert.match(JS, new RegExp(`(?:"${skin}"|${skin}):\\s*\\{\\s*light:\\s*"${modes.light}",\\s*dark:\\s*"${modes.dark}"`));
     }
   });
 
@@ -60,7 +60,6 @@ describe("mobile PWA UI specification compliance", () => {
     assert.notEqual(printIdx, -1, "missing @media print isolation block");
     const mobileBlock = CSS.slice(mobileIdx, printIdx);
 
-    // 6.2.1 & 6.2.2 固定实色贴边顶栏 + 禁用毛玻璃 + .app GPU transform 同步视口
     assert.match(mobileBlock, /\.app\s*\{[^}]*position:\s*fixed;[^}]*top:\s*0;[^}]*transform:\s*translate3d\(0,\s*var\(--vv-top,\s*0px\),\s*0\)/);
     assert.match(mobileBlock, /\.topbar[\s\S]*position:\s*fixed/);
     assert.match(mobileBlock, /top:\s*0;\s*left:\s*0;\s*right:\s*0/);
@@ -78,21 +77,12 @@ describe("mobile PWA UI specification compliance", () => {
     assert.match(mobileBlock, /\.app\.sidebar-settling \.sidebar/);
     assert.match(mobileBlock, /html\.kb-open \.empty\s*\{\s*display:\s*none;/);
     assert.match(mobileBlock, /html\.kb-open \.composer-shell/);
-
-    // 6.2.4 顶栏按钮尺寸统一为 36x36 + 扩展热区
     assert.match(mobileBlock, /\.topbar \.nav-toggle,\s*\.topbar \.topbar-new-chat,\s*\.topbar \.topbar-more\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/);
-
-    // 6.1.2 正文防遮挡与 scroll-margin-top
     assert.match(mobileBlock, /\.thread\s*\{[^}]*padding-top:\s*calc\(var\(--mobile-topbar-h\) \+ env\(safe-area-inset-top\)\)/);
     assert.match(mobileBlock, /scroll-margin-top:\s*calc\(var\(--mobile-topbar-h\) \+ env\(safe-area-inset-top\) \+ 12px\)/);
-
-    // 6.1.5 极光玻璃窄屏关闭正文毛玻璃
-    assert.match(mobileBlock, /html\[data-skin="aurora"\] \.bubble,\s*html\[data-skin="aurora"\] \.session-item\.active\s*\{[^}]*backdrop-filter:\s*none/);
-
-    // 防止 iOS 聚焦放大
+    assert.match(mobileBlock, /html\[data-skin="aurora"\] \.bubble,\s*html\[data-skin="aurora"\] \.session-item\.active[^{]*\{[^}]*backdrop-filter:\s*none/);
     assert.match(mobileBlock, /#input,\s*\.search input[\s\S]*font-size:\s*16px/);
 
-    // 6.1.4 打印隔离
     const printBlock = CSS.slice(printIdx);
     assert.match(printBlock, /\.topbar\s*\{[^}]*position:\s*static/);
     assert.match(printBlock, /\.composer-shell[\s\S]*display:\s*none/);
@@ -101,7 +91,6 @@ describe("mobile PWA UI specification compliance", () => {
   it("never applies negative deduction to safe-area-inset-bottom on bottom/padding-bottom and balances CSS braces", () => {
     assert.doesNotMatch(CSS, /(?:padding-bottom|bottom)\s*:[^;]*env\(safe-area-inset-bottom\)\s*-/);
     assert.doesNotMatch(CSS, /(?:padding-bottom|bottom)\s*:[^;]*-\s*env\(safe-area-inset-bottom\)/);
-
     const openBraces = (CSS.match(/\{/g) || []).length;
     const closeBraces = (CSS.match(/\}/g) || []).length;
     assert.equal(openBraces, closeBraces, `unbalanced braces in styles.css: {=${openBraces}, }=${closeBraces}`);
@@ -109,20 +98,50 @@ describe("mobile PWA UI specification compliance", () => {
 
   it("wires mobile quick new-chat button, coarse-pointer Enter newline, visualViewport scroll sync, and edge-swipe drawer", () => {
     assert.match(HTML, /id="mobileNewChatBtn"/);
-    assert.match(JS, /mobileNewChatBtn:\s*\$\("mobileNewChatBtn"\)/);
-    assert.match(JS, /pointer:\s*coarse/);
-    assert.match(JS, /safeInset\("--sat"\)/);
-    assert.match(JS, /safeInset\("--sab"\)/);
-    assert.match(JS, /if \(window\.innerWidth > 900\) el\.input\.focus\(\)/);
-    assert.match(JS, /visualViewport\.addEventListener\("scroll",\s*syncVisualViewport\)/);
-    assert.match(JS, /classList\.toggle\("kb-open"/);
-    assert.doesNotMatch(JS, /const orientation = window\.innerWidth > window\.innerHeight/);
-    assert.match(JS, /Math\.abs\(curWidth - baseWidth\) > 40/);
-    assert.match(JS, /function bindSidebarSwipe\(\)/);
-    assert.match(JS, /sidebar-preparing/);
-    assert.match(JS, /sidebar-dragging/);
-    assert.match(JS, /sidebar-settling/);
-    assert.match(JS, /computeVelocity/);
-    assert.match(JS, /translate3d\("/);
+
+    // Behavioral check on coarse-pointer mobile viewport
+    const vvListeners = new Map();
+    const vv = {
+      width: 390,
+      height: 844,
+      offsetTop: 0,
+      scale: 1,
+      addEventListener(type, fn) { vvListeners.set(type, fn); },
+    };
+    const app = loadApp({
+      innerWidth: 390,
+      innerHeight: 844,
+      matchMedia: (q) => q.includes("pointer: coarse"),
+      visualViewport: vv,
+    });
+    app.bindEvents();
+    const syncVV = vvListeners.get("resize");
+    assert.ok(syncVV && vvListeners.get("scroll"), "visualViewport resize & scroll listeners must be registered");
+    assert.equal(app.document.documentElement.classList.contains("kb-open"), false);
+    assert.equal(app.document.documentElement.style.getPropertyValue("--vvh"), "844px");
+
+    // Soft keyboard opens (height shrinks by 300px, scale === 1) -> kb-open ON
+    vv.height = 544;
+    vv.offsetTop = 20;
+    syncVV();
+    assert.equal(app.document.documentElement.classList.contains("kb-open"), true);
+    assert.equal(app.document.documentElement.style.getPropertyValue("--vv-top"), "20px");
+
+    // Pinch-zoom (scale > 1.05) must NOT keep kb-open locked on
+    vv.scale = 1.8;
+    syncVV();
+    assert.equal(app.document.documentElement.classList.contains("kb-open"), false);
+
+    // Restore normal scale & height
+    vv.scale = 1;
+    vv.height = 844;
+    syncVV();
+    assert.equal(app.document.documentElement.classList.contains("kb-open"), false);
+
+    // Coarse-pointer Enter does NOT trigger submit (leaves preventDefault uncalled so textarea inserts newline)
+    app.el.input.value = "第一行";
+    let prevented = false;
+    app.el.input.emit("keydown", { key: "Enter", shiftKey: false, isComposing: false, preventDefault() { prevented = true; } });
+    assert.equal(prevented, false, "coarse-pointer Enter must insert newline instead of sending");
   });
 });

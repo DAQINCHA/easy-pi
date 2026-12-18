@@ -18,19 +18,26 @@ import {
 
 // 上传目录现在由状态目录决定：每个用例指到自己的临时目录，绝不碰 ~/.easy-pi。
 let stateDir;
+const tempDirs = [];
+
+function trackTemp(prefix) {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(d);
+  return d;
+}
 
 beforeEach(() => {
-  stateDir = mkdtempSync(join(tmpdir(), "epw-state-"));
+  stateDir = trackTemp("epw-state-");
   process.env.EASY_PI_STATE_DIR = stateDir;
 });
 
 afterEach(() => {
   delete process.env.EASY_PI_STATE_DIR;
-  rmSync(stateDir, { recursive: true, force: true });
+  while (tempDirs.length) rmSync(tempDirs.pop(), { recursive: true, force: true });
 });
 
 function tempWorkspace() {
-  const dir = mkdtempSync(join(tmpdir(), "epw-ws-"));
+  const dir = trackTemp("epw-ws-");
   mkdirSync(join(dir, "sub"), { recursive: true });
   writeFileSync(join(dir, "hello.txt"), "你好世界");
   writeFileSync(join(dir, "sub", "note.md"), "# hi");
@@ -38,7 +45,7 @@ function tempWorkspace() {
 }
 
 function tempProject() {
-  const dir = mkdtempSync(join(tmpdir(), "epw-project-"));
+  const dir = trackTemp("epw-project-");
   const project = join(dir, "project");
   mkdirSync(project, { recursive: true });
   writeFileSync(join(project, "sibling.txt"), "project sibling");

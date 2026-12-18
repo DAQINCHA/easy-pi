@@ -10,7 +10,7 @@ describe("file upload / preview / download HTTP", () => {
   let server;
 
   before(async () => {
-    server = await startServer();
+    server = await startServer({ copyProject: true });
   });
 
   after(async () => {

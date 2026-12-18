@@ -44,10 +44,13 @@ export async function startServer(opts = {}) {
   const port = opts.port || await freePort();
   if (port === 30142) throw new Error("refusing to bind 30142");
   const workspace = opts.workspace || envHome.workspace;
-  const projectRoot = opts.projectRoot || join(envHome.dir, "project");
-  mkdirSync(projectRoot, { recursive: true });
-  for (const entry of SOURCE_ENTRIES) {
-    cpSync(join(ROOT, entry), join(projectRoot, entry), { recursive: true });
+  const copyProject = Boolean(opts.copyProject || opts.projectRoot);
+  const projectRoot = copyProject ? (opts.projectRoot || join(envHome.dir, "project")) : ROOT;
+  if (copyProject) {
+    mkdirSync(projectRoot, { recursive: true });
+    for (const entry of SOURCE_ENTRIES) {
+      cpSync(join(ROOT, entry), join(projectRoot, entry), { recursive: true });
+    }
   }
   // Runtime state (uploads, archived/pinned, settings) lives outside the
   // project folder; keep it inside the temp home so nothing touches ~/.easy-pi.

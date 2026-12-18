@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -94,32 +94,37 @@ describe("tree-nav helpers", () => {
     assert.equal(branchTitle("整理会议 · 另一分支", ALTERNATE_SUFFIX), "整理会议 · 另一分支");
 
     const titles = mkdtempSync(join(tmpdir(), "tree-nav-title-"));
-    const named = join(titles, "named.jsonl");
-    writeFileSync(named, [
-      JSON.stringify({ type: "session", id: "n", cwd: "/tmp/ws", timestamp: "2026-01-01T00:00:00.000Z" }),
-      JSON.stringify({ type: "session_info", name: "整理会议" }),
-      JSON.stringify({ type: "message", id: "u1", parentId: "", timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "请安装 nginx" } }),
-    ].join("\n") + "\n");
-    assert.equal(visibleSessionTitle(named), "整理会议");
-    assert.equal(visibleSessionTitle(named, { liveName: "现场改名" }), "现场改名");
-
-    const derived = join(titles, "derived.jsonl");
-    writeFileSync(derived, [
-      JSON.stringify({ type: "session", id: "d", cwd: "/tmp/ws", timestamp: "2026-01-01T00:00:00.000Z" }),
-      JSON.stringify({ type: "message", id: "u1", parentId: "", timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "请在 ubuntu 上安装 nginx" } }),
-    ].join("\n") + "\n");
-    assert.equal(visibleSessionTitle(derived), "请在 ubuntu 上安装 nginx");
-
-    const empty = join(titles, "empty.jsonl");
-    writeFileSync(empty, JSON.stringify({ type: "session", id: "e", cwd: "/tmp/ws", timestamp: "2026-01-01T00:00:00.000Z" }) + "\n");
-    assert.equal(visibleSessionTitle(empty), "");
-
     const dir = mkdtempSync(join(tmpdir(), "tree-nav-fp-"));
-    const file = join(dir, "a.jsonl");
-    writeFileSync(file, "hello\n");
-    const fp = fileFingerprint(file);
-    assert.equal(fp.size, 6);
-    assert.equal(fp.hash.length, 64);
+    try {
+      const named = join(titles, "named.jsonl");
+      writeFileSync(named, [
+        JSON.stringify({ type: "session", id: "n", cwd: "/tmp/ws", timestamp: "2026-01-01T00:00:00.000Z" }),
+        JSON.stringify({ type: "session_info", name: "整理会议" }),
+        JSON.stringify({ type: "message", id: "u1", parentId: "", timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "请安装 nginx" } }),
+      ].join("\n") + "\n");
+      assert.equal(visibleSessionTitle(named), "整理会议");
+      assert.equal(visibleSessionTitle(named, { liveName: "现场改名" }), "现场改名");
+
+      const derived = join(titles, "derived.jsonl");
+      writeFileSync(derived, [
+        JSON.stringify({ type: "session", id: "d", cwd: "/tmp/ws", timestamp: "2026-01-01T00:00:00.000Z" }),
+        JSON.stringify({ type: "message", id: "u1", parentId: "", timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "请在 ubuntu 上安装 nginx" } }),
+      ].join("\n") + "\n");
+      assert.equal(visibleSessionTitle(derived), "请在 ubuntu 上安装 nginx");
+
+      const empty = join(titles, "empty.jsonl");
+      writeFileSync(empty, JSON.stringify({ type: "session", id: "e", cwd: "/tmp/ws", timestamp: "2026-01-01T00:00:00.000Z" }) + "\n");
+      assert.equal(visibleSessionTitle(empty), "");
+
+      const file = join(dir, "a.jsonl");
+      writeFileSync(file, "hello\n");
+      const fp = fileFingerprint(file);
+      assert.equal(fp.size, 6);
+      assert.equal(fp.hash.length, 64);
+    } finally {
+      rmSync(titles, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("only allows clone from a completed assistant leaf matching the expected user turn", () => {

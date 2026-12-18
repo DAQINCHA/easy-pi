@@ -94,7 +94,7 @@ async function withSessionEnv(server, fn) {
   }
 }
 
-describe("tree navigation HTTP", () => {
+describe("tree navigation HTTP", { concurrency: 6 }, () => {
   async function openAndBranch(server, file, body, headers = {}) {
     const opened = await fetch(server.base + "/api/session/open", {
       method: "POST",
@@ -268,10 +268,12 @@ describe("tree navigation HTTP", () => {
         await isolated.stop();
       }
     }
-    await attempt({ FAKEPI_NO_TREE_COMMAND: "1" }, 503, "tree_command_missing");
-    await attempt({ FAKEPI_TREE_SOURCE: "/tmp/other-extension.ts" }, 503, "tree_command_missing");
-    await attempt({ FAKEPI_TREE_ERROR: "1" }, 502, "tree_nav_failed");
-    await attempt({ FAKEPI_TREE_NOMOVE: "1" }, 502, "tree_nav_failed");
+    await Promise.all([
+      attempt({ FAKEPI_NO_TREE_COMMAND: "1" }, 503, "tree_command_missing"),
+      attempt({ FAKEPI_TREE_SOURCE: "/tmp/other-extension.ts" }, 503, "tree_command_missing"),
+      attempt({ FAKEPI_TREE_ERROR: "1" }, 502, "tree_nav_failed"),
+      attempt({ FAKEPI_TREE_NOMOVE: "1" }, 502, "tree_nav_failed"),
+    ]);
   });
 
   it("creates an independent alternate session with official fork and does not auto-prompt", async () => {
@@ -442,9 +444,11 @@ describe("tree navigation HTTP", () => {
         await isolated.stop();
       }
     }
-    await withServer({ FAKEPI_IS_STREAMING: "1" }, "busy.jsonl", "进行中", "retry", /进行/);
-    await withServer({ FAKEPI_IS_COMPACTING: "1" }, "compact.jsonl", "压缩中", "retry", /进行/);
-    await withServer({ FAKEPI_PENDING_UI: "1" }, "wait.jsonl", "等确认", "alternate", /确认/);
+    await Promise.all([
+      withServer({ FAKEPI_IS_STREAMING: "1" }, "busy.jsonl", "进行中", "retry", /进行/),
+      withServer({ FAKEPI_IS_COMPACTING: "1" }, "compact.jsonl", "压缩中", "retry", /进行/),
+      withServer({ FAKEPI_PENDING_UI: "1" }, "wait.jsonl", "等确认", "alternate", /确认/),
+    ]);
   });
 
   it("forks from before a user request, keeps a complete draft, and does not auto-prompt", async () => {
@@ -648,8 +652,10 @@ describe("tree navigation HTTP", () => {
         await isolated.stop();
       }
     }
-    await withServer({ FAKEPI_IS_STREAMING: "1" }, "clone-busy.jsonl", "进行中", /进行/);
-    await withServer({ FAKEPI_IS_COMPACTING: "1" }, "clone-compact.jsonl", "压缩中", /进行/);
-    await withServer({ FAKEPI_PENDING_UI: "1" }, "clone-wait.jsonl", "等确认", /确认/);
+    await Promise.all([
+      withServer({ FAKEPI_IS_STREAMING: "1" }, "clone-busy.jsonl", "进行中", /进行/),
+      withServer({ FAKEPI_IS_COMPACTING: "1" }, "clone-compact.jsonl", "压缩中", /进行/),
+      withServer({ FAKEPI_PENDING_UI: "1" }, "clone-wait.jsonl", "等确认", /确认/),
+    ]);
   });
 });

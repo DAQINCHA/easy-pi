@@ -4,162 +4,131 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { loadApp } from "./helpers/frontend.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const JS = readFileSync(join(ROOT, "public/js/app.js"), "utf8");
 const HTML = readFileSync(join(ROOT, "public/index.html"), "utf8");
 const CSS = readFileSync(join(ROOT, "public/styles.css"), "utf8");
 
-function functionSource(name) {
-  const start = JS.indexOf("function " + name + "(");
-  assert.notEqual(start, -1, "missing function " + name);
-  const brace = JS.indexOf("{", start);
-  let depth = 0;
-  for (let i = brace; i < JS.length; i += 1) {
-    if (JS[i] === "{") depth += 1;
-    else if (JS[i] === "}") {
-      depth -= 1;
-      if (depth === 0) return JS.slice(start, i + 1);
-    }
-  }
-  assert.fail("unclosed function " + name);
-}
-
-// 明暗 / 皮肤这一段只依赖 window.matchMedia、document 和 localStorage，
-// 放在 vm 里跑真函数，比逐个正则更贴近实际行为。
-function loadAppearanceHelpers(options = {}) {
-  const start = JS.indexOf("const systemTheme");
-  const end = JS.indexOf("function openSettingsMenu", start);
-  assert.notEqual(start, -1);
-  assert.notEqual(end, -1);
-
-  const store = Object.assign({}, options.store);
+function runInlineBootScript({ store = {}, dark = false } = {}) {
+  const htmlBoot = HTML.slice(HTML.indexOf("<script>") + 8, HTML.indexOf("</script>"));
   const dataset = {};
-  const meta = { attrs: {}, setAttribute(name, value) { this.attrs[name] = value; } };
-  const context = vm.createContext({
-    window: { matchMedia: () => ({ matches: Boolean(options.dark), addEventListener() {} }) },
+  const meta = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+  const ctx = vm.createContext({
+    window: { matchMedia: (q) => ({ matches: q.includes("dark") && dark }) },
     document: {
       documentElement: { dataset },
-      querySelector: (selector) => (selector === 'meta[name="theme-color"]' ? meta : null),
+      querySelector: (s) => (s === 'meta[name="theme-color"]' ? meta : null),
     },
     localStorage: {
-      getItem: (key) => (Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null),
-      setItem: (key, value) => {
-        store[key] = String(value);
-      },
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
     },
   });
-  vm.runInContext(
-    JS.slice(start, end) +
-      "\nglobalThis.applyTheme = applyTheme; globalThis.applySkin = applySkin; globalThis.currentSkin = currentSkin;" +
-      " globalThis.themePreference = themePreference; globalThis.SKINS = SKINS;",
-    context,
-  );
-  return { ctx: context, store, dataset, meta };
+  vm.runInContext(htmlBoot, ctx, { filename: "public/index.html#boot" });
+  return { dataset, themeColor: meta.attrs.content };
 }
 
 describe("settings menu appearance controls", () => {
   it("applyTheme persists the preference, sets mode/theme and updates the theme-color meta", () => {
-    const apply = functionSource("applyTheme");
-    assert.match(apply, /dataset\.mode = next/);
-    assert.match(apply, /dataset\.theme = resolved/);
-    assert.match(apply, /localStorage\.setItem\("piwebui\.theme", next\)/);
-    assert.match(apply, /syncThemeColor\(\)/);
+    const light = loadApp();
+    light.applyTheme("light");
+    assert.equal(light.localStorage.getItem("piwebui.theme"), "light");
+    assert.equal(light.document.documentElement.dataset.mode, "light");
+    assert.equal(light.document.documentElement.dataset.theme, "light");
+    assert.equal(light.document.themeMeta.getAttribute("content"), "#ffffff");
 
-    const light = loadAppearanceHelpers();
-    light.ctx.applyTheme("light");
-    assert.equal(light.store["piwebui.theme"], "light");
-    assert.equal(light.dataset.mode, "light");
-    assert.equal(light.dataset.theme, "light");
-    assert.equal(light.meta.attrs.content, "#ffffff");
+    const unknown = loadApp();
+    unknown.applyTheme("not-a-mode");
+    assert.equal(unknown.localStorage.getItem("piwebui.theme"), "dark");
+    assert.equal(unknown.document.documentElement.dataset.mode, "dark");
+    assert.equal(unknown.document.documentElement.dataset.theme, "dark");
+    assert.equal(unknown.document.themeMeta.getAttribute("content"), "#000000");
 
-    const unknown = loadAppearanceHelpers();
-    unknown.ctx.applyTheme("not-a-mode");
-    assert.equal(unknown.store["piwebui.theme"], "dark");
-    assert.equal(unknown.dataset.mode, "dark");
-    assert.equal(unknown.dataset.theme, "dark");
-    assert.equal(unknown.meta.attrs.content, "#000000");
+    const systemLight = loadApp({ matchMedia: () => false });
+    systemLight.applyTheme("system");
+    assert.equal(systemLight.localStorage.getItem("piwebui.theme"), "system");
+    assert.equal(systemLight.document.documentElement.dataset.mode, "system");
+    assert.equal(systemLight.document.documentElement.dataset.theme, "light");
+    assert.equal(systemLight.document.themeMeta.getAttribute("content"), "#ffffff");
 
-    const systemLight = loadAppearanceHelpers({ dark: false });
-    systemLight.ctx.applyTheme("system");
-    assert.equal(systemLight.store["piwebui.theme"], "system");
-    assert.equal(systemLight.dataset.mode, "system");
-    assert.equal(systemLight.dataset.theme, "light");
-    assert.equal(systemLight.meta.attrs.content, "#ffffff");
-
-    const systemDark = loadAppearanceHelpers({ dark: true });
-    systemDark.ctx.applyTheme("system");
-    assert.equal(systemDark.dataset.theme, "dark");
-    assert.equal(systemDark.meta.attrs.content, "#000000");
+    const systemDark = loadApp({ matchMedia: (q) => q.includes("dark") });
+    systemDark.applyTheme("system");
+    assert.equal(systemDark.document.documentElement.dataset.theme, "dark");
+    assert.equal(systemDark.document.themeMeta.getAttribute("content"), "#000000");
   });
 
   it("applySkin persists the choice, sets data-skin and syncs theme-color, currentSkin reads the key", () => {
-    assert.match(JS, /const SKINS = \[/);
-    const skinIds = loadAppearanceHelpers().ctx.SKINS.map((skin) => skin.id);
-    assert.deepEqual(Array.from(skinIds), ["classic", "paper", "cyber", "sea-salt", "aurora", "mint"]);
+    const app = loadApp();
+    assert.deepEqual(Array.from(app.SKINS.map((s) => s.id)), ["classic", "paper", "cyber", "sea-salt", "aurora", "mint"]);
 
-    const apply = functionSource("applySkin");
-    assert.match(apply, /dataset\.skin = skin/);
-    assert.match(apply, /localStorage\.setItem\("piwebui\.skin", skin\)/);
-    assert.match(apply, /syncThemeColor\(\)/);
-    assert.match(functionSource("currentSkin"), /piwebui\.skin/);
+    const picked = loadApp({ localStorage: { "piwebui.skin": "mint" } });
+    picked.applyTheme("light");
+    assert.equal(picked.currentSkin(), "mint");
+    assert.equal(picked.document.themeMeta.getAttribute("content"), "#eef3ee");
+    picked.applySkin("aurora");
+    assert.equal(picked.localStorage.getItem("piwebui.skin"), "aurora");
+    assert.equal(picked.document.documentElement.dataset.skin, "aurora");
+    assert.equal(picked.document.themeMeta.getAttribute("content"), "#eef4fb");
+    picked.applyTheme("dark");
+    assert.equal(picked.document.themeMeta.getAttribute("content"), "#07101f");
 
-    const picked = loadAppearanceHelpers({ store: { "piwebui.skin": "mint" } });
-    picked.ctx.applyTheme("light");
-    assert.equal(picked.ctx.currentSkin(), "mint");
-    assert.equal(picked.meta.attrs.content, "#eef3ee");
-    picked.ctx.applySkin("aurora");
-    assert.equal(picked.store["piwebui.skin"], "aurora");
-    assert.equal(picked.dataset.skin, "aurora");
-    assert.equal(picked.meta.attrs.content, "#eef4fb");
-    picked.ctx.applyTheme("dark");
-    assert.equal(picked.meta.attrs.content, "#07101f");
+    const alias = loadApp({ localStorage: { "piwebui.skin": "mint-clay" } });
+    assert.equal(alias.currentSkin(), "mint");
 
-    const alias = loadAppearanceHelpers({ store: { "piwebui.skin": "mint-clay" } });
-    assert.equal(alias.ctx.currentSkin(), "mint");
+    const fallback = loadApp({ localStorage: { "piwebui.skin": "gone" } });
+    assert.equal(fallback.currentSkin(), "classic");
+    fallback.applySkin("gone");
+    assert.equal(fallback.document.documentElement.dataset.skin, "classic");
+    assert.equal(fallback.localStorage.getItem("piwebui.skin"), "classic");
 
-    const fallback = loadAppearanceHelpers({ store: { "piwebui.skin": "gone" } });
-    assert.equal(fallback.ctx.currentSkin(), "classic");
-    fallback.ctx.applySkin("gone");
-    assert.equal(fallback.dataset.skin, "classic");
-    assert.equal(fallback.store["piwebui.skin"], "classic");
-
-    assert.equal(loadAppearanceHelpers().ctx.currentSkin(), "classic");
+    assert.equal(loadApp().currentSkin(), "classic");
   });
 
   it("boot applies the saved theme and skin, and the inline boot script reads both keys", () => {
-    assert.match(JS, /localStorage\.getItem\("piwebui\.theme"\) \|\| "system"/);
-    const boot = functionSource("boot");
-    assert.match(boot, /applyTheme\(theme === "light" \|\| theme === "system" \? theme : "dark"\)/);
-    assert.match(boot, /applySkin\(localStorage\.getItem\("piwebui\.skin"\) \|\| SKINS\[0\]\.id\)/);
-    assert.match(boot, /dataset\.mode === "system"\) applyTheme\("system"\)/);
+    const lightMint = runInlineBootScript({ store: { "piwebui.theme": "light", "piwebui.skin": "mint" } });
+    assert.equal(lightMint.dataset.mode, "light");
+    assert.equal(lightMint.dataset.theme, "light");
+    assert.equal(lightMint.dataset.skin, "mint");
+    assert.equal(lightMint.themeColor, "#eef3ee");
 
-    const htmlBoot = HTML.slice(HTML.indexOf("<script>"), HTML.indexOf("</script>"));
-    assert.match(htmlBoot, /localStorage\.getItem\("piwebui\.theme"\) \|\| "system"/);
-    assert.match(htmlBoot, /dataset\.mode = mode/);
-    assert.match(htmlBoot, /dataset\.theme = resolved/);
-    assert.match(htmlBoot, /localStorage\.getItem\("piwebui\.skin"\) \|\| "classic"/);
-    assert.match(htmlBoot, /dataset\.skin = skin/);
-    assert.match(htmlBoot, /topbarColors\[skin\]\[resolved\]/);
-    assert.match(htmlBoot, /prefers-color-scheme: dark/);
+    const sysDarkAurora = runInlineBootScript({ store: { "piwebui.skin": "aurora" }, dark: true });
+    assert.equal(sysDarkAurora.dataset.mode, "system");
+    assert.equal(sysDarkAurora.dataset.theme, "dark");
+    assert.equal(sysDarkAurora.dataset.skin, "aurora");
+    assert.equal(sysDarkAurora.themeColor, "#07101f");
+
+    const aliasBoot = runInlineBootScript({ store: { "piwebui.theme": "dark", "piwebui.skin": "mint-clay" } });
+    assert.equal(aliasBoot.dataset.skin, "mint");
+    assert.equal(aliasBoot.themeColor, "#0f1713");
 
     assert.doesNotMatch(CSS, /theme-mode-dark|theme-mode-light|theme-mode-system/);
   });
 
-  it("groups notification, light/dark and skins in the settings menu", () => {
-    const menu = functionSource("openSettingsMenu");
-    assert.match(menu, /labelOnly: true, label: "通知"/);
-    assert.match(menu, /labelOnly: true, label: "明暗"/);
-    assert.match(menu, /labelOnly: true, label: "皮肤"/);
-    assert.ok(menu.indexOf('label: "通知"') < menu.indexOf('label: "明暗"'), "通知 should come before 明暗");
-    assert.ok(menu.indexOf('label: "明暗"') < menu.indexOf('label: "皮肤"'), "明暗 should come before 皮肤");
-    assert.match(menu, /applyTheme\("light"\)/);
-    assert.match(menu, /applyTheme\("dark"\)/);
-    assert.match(menu, /applyTheme\("system"\)/);
-    assert.match(menu, /SKINS\.map\(/);
-    assert.match(menu, /applySkin\(skin\.id\)/);
+  it("groups notification, light/dark and skins in the settings menu and clicks update state", () => {
+    const app = loadApp({ localStorage: { "piwebui.theme": "dark", "piwebui.skin": "classic" } });
+    app.applyTheme("dark");
+    app.applySkin("classic");
+    app.openSettingsMenu(app.el.settingsBtn);
 
-    assert.match(JS, /el\.settingsBtn\.addEventListener\("click", \(\) => openSettingsMenu\(el\.settingsBtn\)\)/);
+    const menu = app.el.menuLayer.querySelector(".menu");
+    assert.ok(menu, "settings menu should render");
+    const groups = menu.querySelectorAll(".menu-label").map((n) => n.textContent.trim());
+    assert.ok(groups.includes("通知") && groups.includes("明暗") && groups.includes("皮肤"), "missing groups: " + groups);
+    assert.ok(groups.indexOf("通知") < groups.indexOf("明暗") && groups.indexOf("明暗") < groups.indexOf("皮肤"));
+
+    const items = menu.querySelectorAll(".menu-item");
+    const labels = items.map((n) => n.textContent.trim());
+    for (const expected of ["开", "关", "浅色", "深色", "跟随系统", "单色反差", "赭红纸本", "赛博终端", "蓝调海盐", "极光玻璃", "薄荷陶瓷"]) {
+      assert.ok(labels.includes(expected), "missing settings menu item: " + expected);
+    }
+
+    // Clicking a theme item & a skin item applies them live
+    items.find((n) => n.textContent.trim() === "浅色").click();
+    assert.equal(app.document.documentElement.dataset.theme, "light");
+    app.openSettingsMenu(app.el.settingsBtn);
+    app.el.menuLayer.querySelectorAll(".menu-item").find((n) => n.textContent.trim() === "极光玻璃").click();
+    assert.equal(app.document.documentElement.dataset.skin, "aurora");
   });
 
   it("uses a #settingsBtn menu button and Cmd/Ctrl+, shortcut instead of the old appearance button", () => {
@@ -170,10 +139,11 @@ describe("settings menu appearance controls", () => {
     assert.match(btn[0], /aria-expanded="false"/);
     assert.match(btn[0], /#i-dots/);
 
-    assert.match(
-      JS,
-      /if \(meta && event\.key === ","\) \{\s*event\.preventDefault\(\);\s*openSettingsMenu\(el\.settingsBtn\);/,
-    );
+    const app = loadApp();
+    app.bindEvents();
+    const ev = app.document.emit("keydown", { key: ",", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false });
+    assert.ok(app.el.menuLayer.querySelector(".settings-menu"), "Cmd+, should open settings menu");
+    void ev;
 
     assert.doesNotMatch(JS, /themeBtn|openAppearanceMenu/);
     assert.doesNotMatch(HTML, /themeBtn|openAppearanceMenu/);

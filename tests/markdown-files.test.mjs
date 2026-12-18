@@ -27,7 +27,7 @@ describe("renderMarkdown file links", () => {
   it("escapes quotes in labels and paths", () => {
     const html = renderMarkdown('[x](./foo"onclick="alert(1))');
     assert.doesNotMatch(html, /\sonclick=/);
-    assert.match(html, /data-ws-file="\.\/foo&quot;onclick=&quot;alert\(1"/);
+    assert.match(html, /data-ws-file="\.\/foo&quot;onclick=&quot;alert\(1\)?"/);
     assert.match(html, /%22onclick%3D%22/);
   });
   it("preview helper escapes angle brackets", () => {

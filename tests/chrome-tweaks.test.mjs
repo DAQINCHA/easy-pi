@@ -71,7 +71,7 @@ describe("composer gap, workspace picker edge, and app top rule", () => {
     const topbar = baseRule(".topbar");
     assert.doesNotMatch(topbar, /border-top:\s*2px/);
     assert.match(topbar, /border-bottom:\s*var\(--border-width\) solid var\(--ink\)/);
-    const mobile = CSS.slice(CSS.indexOf("@media (max-width: 900px)"));
+    const mobile = CSS.slice(CSS.indexOf("@media screen and (max-width: 900px)"));
     assert.match(mobile, /\.sidebar\s*\{[^}]*border-top:\s*0/);
   });
 });

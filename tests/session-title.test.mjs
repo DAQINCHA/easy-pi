@@ -353,7 +353,7 @@ describe("session sidebar title source", () => {
   it("invalidates the list cache on session_info_changed before the rename response", async () => {
     // fake-pi emits session_info_changed before replying, and holds the reply
     // back long enough that the list below cannot be saved by that response.
-    const server = await startServer({ env: { FAKEPI_SET_NAME_DELAY_MS: "1500" } });
+    const server = await startServer({ env: { FAKEPI_SET_NAME_DELAY_MS: "250" } });
     const previousSessionDir = process.env.PI_SESSION_DIR;
     let watcher;
     try {

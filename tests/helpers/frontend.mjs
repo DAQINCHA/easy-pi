@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
-import { escapeHtml, parseAttachmentBlock, parseSkillBlock, renderMarkdown } from "../../public/js/markdown.js";
+import { escapeHtml, parseAttachmentBlock, parseSkillBlock, patchMarkdownEl, renderMarkdown } from "../../public/js/markdown.js";
 import {
   PHASE,
   connectionLabel,
@@ -23,7 +23,12 @@ function appSource() {
     "  state, el, handleEvent, applySnapshot, saveName, refreshSessions, renderSessions, resync,\n" +
     "  sessionsForSidebar, sessionItemHtml, renameSession, updateHeader,\n" +
     "  renderThread, refreshCurrentTurn, turnNodes, turnContext, buildTurns, turnSegments,\n" +
+    "  userNode, forkButton, handleForkAction,\n" +
     "  procStats, procHtml, procMemberHtml, findProcSegment, updateToolDom, bindEvents,\n" +
+    "  applyTheme, applySkin, currentSkin, themePreference, SKINS, openSettingsMenu, openMenu,\n" +
+    "  toggleSidebar, beginSidebarToggle, finishSidebarToggle, syncSidebarAvailability,\n" +
+    "  bindAutoHideScrollbar, notifyEnabled, notificationPermissionState, setNotifyPref,\n" +
+    "  bindSidebarSwipe, boot,\n" +
     "  syncProcNode: typeof syncProcNode === 'function' ? syncProcNode : undefined,\n" +
     "  patchAssistantNode: typeof patchAssistantNode === 'function' ? patchAssistantNode : undefined,\n" +
     "  reconcileBody: typeof reconcileBody === 'function' ? reconcileBody : undefined,\n" +
@@ -49,8 +54,28 @@ function appSource() {
     "  clearQueued: typeof clearQueued === 'function' ? clearQueued : undefined,\n" +
     "  insertQueuedItem: typeof insertQueuedItem === 'function' ? insertQueuedItem : undefined,\n" +
     "  cancelQueuedItem: typeof cancelQueuedItem === 'function' ? cancelQueuedItem : undefined,\n" +
+    "  openSession: typeof openSession === 'function' ? openSession : undefined,\n" +
+    "  newSession: typeof newSession === 'function' ? newSession : undefined,\n" +
+    "  deleteSession: typeof deleteSession === 'function' ? deleteSession : undefined,\n" +
+    "  ensureLiveSession: typeof ensureLiveSession === 'function' ? ensureLiveSession : undefined,\n" +
+    "  connectStream: typeof connectStream === 'function' ? connectStream : undefined,\n" +
+    "  refreshStats: typeof refreshStats === 'function' ? refreshStats : undefined,\n" +
+    "  refreshForkMessages: typeof refreshForkMessages === 'function' ? refreshForkMessages : undefined,\n" +
+    "  renderAttachments: typeof renderAttachments === 'function' ? renderAttachments : undefined,\n" +
+    "  addFiles: typeof addFiles === 'function' ? addFiles : undefined,\n" +
+    "  clearPendingEdit: typeof clearPendingEdit === 'function' ? clearPendingEdit : undefined,\n" +
+    "  commitPendingEdit: typeof commitPendingEdit === 'function' ? commitPendingEdit : undefined,\n" +
+    "  forkEntryMap: typeof forkEntryMap === 'function' ? forkEntryMap : undefined,\n" +
+    "  captureFocus: typeof captureFocus === 'function' ? captureFocus : undefined,\n" +
+    "  restoreFocus: typeof restoreFocus === 'function' ? restoreFocus : undefined,\n" +
+    "  abortRun: typeof abortRun === 'function' ? abortRun : undefined,\n" +
+    "  updateCtxWarning: typeof updateCtxWarning === 'function' ? updateCtxWarning : undefined,\n" +
+    "  readDrafts: typeof readDrafts === 'function' ? readDrafts : undefined,\n" +
+    "  saveDraftNow: typeof saveDraftNow === 'function' ? saveDraftNow : undefined,\n" +
     "};\n";
 }
+
+const APP_SCRIPT = new vm.Script(appSource(), { filename: "public/js/app.js" });
 
 function unrefTimeout(fn, ms, ...args) {
   const timer = setTimeout(fn, ms, ...args);
@@ -597,17 +622,21 @@ function queryAll(root, selector) {
     .map((part) => part.trim())
     .filter(Boolean);
   for (const group of groups) {
-    const parts = group.split(/\s+/).filter(Boolean);
+    const tokens = group.replace(/\s*>\s*/g, " > ").split(/\s+/).filter(Boolean);
     let bases = [root];
-    for (const part of parts) {
+    let directOnly = false;
+    for (const part of tokens) {
+      if (part === ">") { directOnly = true; continue; }
       const compound = parseCompound(part);
       const next = [];
       for (const base of bases) {
-        for (const element of collectElements(base)) {
+        const candidates = directOnly ? (base.children || []) : collectElements(base);
+        for (const element of candidates) {
           if (matchesCompound(element, compound) && !next.includes(element)) next.push(element);
         }
       }
       bases = next;
+      directOnly = false;
     }
     for (const element of bases) {
       if (!results.includes(element)) results.push(element);
@@ -618,14 +647,29 @@ function queryAll(root, selector) {
 
 function makeDocument() {
   const elements = new Map();
+  const listeners = new Map();
   const trace = { ops: [], root: null };
   const documentElement = makeElement("html", "html", trace);
+  const styleProps = new Map();
+  documentElement.style = {
+    setProperty(k, v) { styleProps.set(k, String(v)); },
+    removeProperty(k) { styleProps.delete(k); },
+    getPropertyValue: (k) => styleProps.get(k) || "",
+  };
+  const head = makeElement("head", "head", trace);
+  const themeMeta = makeElement("", "meta", trace);
+  themeMeta.setAttribute("name", "theme-color");
+  themeMeta.setAttribute("content", "");
+  head.appendChild(themeMeta);
   const body = makeElement("body", "body", trace);
+  documentElement.appendChild(head);
   documentElement.appendChild(body);
   trace.root = documentElement;
   return {
     documentElement,
+    head,
     body,
+    themeMeta,
     trace,
     activeElement: body,
     visibilityState: "visible",
@@ -646,8 +690,22 @@ function makeDocument() {
     querySelectorAll(selector) {
       return queryAll(documentElement, selector);
     },
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) {
+      const list = listeners.get(type) || [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    removeEventListener(type, fn) {
+      const list = listeners.get(type) || [];
+      const i = list.indexOf(fn);
+      if (i !== -1) list.splice(i, 1);
+    },
+    emit(type, event = {}) {
+      if (!event.preventDefault) event.preventDefault = () => {};
+      if (!event.stopPropagation) event.stopPropagation = () => {};
+      for (const fn of listeners.get(type) || []) fn(event);
+      return event;
+    },
     hasFocus() {
       return true;
     },
@@ -658,22 +716,56 @@ function makeDocument() {
  * Load the real public/js/app.js with a stub DOM. Returns the app internals so
  * tests can drive the actual event/rename/refresh paths without a browser.
  */
-export function loadApp({ fetch: fetchImpl } = {}) {
+export function loadApp({
+  fetch: fetchImpl,
+  localStorage: initialStore,
+  matchMedia: matchMediaImpl,
+  Notification: notificationImpl,
+  innerWidth = 1200,
+  innerHeight = 900,
+  visualViewport = null,
+} = {}) {
   const document = makeDocument();
-  const media = { matches: false, addEventListener() {}, removeEventListener() {} };
-  const window = {
-    innerWidth: 1200,
-    innerHeight: 900,
-    devicePixelRatio: 2,
-    matchMedia: () => media,
-    addEventListener() {},
-    removeEventListener() {},
-    focus() {},
-    location: { href: "http://localhost/" },
-    visualViewport: null,
+  const mediaListeners = new Map();
+  const makeMedia = (query) => {
+    const matches = typeof matchMediaImpl === "function" ? Boolean(matchMediaImpl(query)) : false;
+    return {
+      matches,
+      media: query,
+      addEventListener(type, fn) {
+        const list = mediaListeners.get(query) || [];
+        list.push(fn);
+        mediaListeners.set(query, list);
+      },
+      removeEventListener() {},
+    };
   };
+  const winListeners = new Map();
+  const window = {
+    innerWidth,
+    innerHeight,
+    devicePixelRatio: 2,
+    matchMedia: makeMedia,
+    addEventListener(type, fn) {
+      const list = winListeners.get(type) || [];
+      list.push(fn);
+      winListeners.set(type, list);
+    },
+    removeEventListener(type, fn) {
+      const list = winListeners.get(type) || [];
+      const i = list.indexOf(fn);
+      if (i !== -1) list.splice(i, 1);
+    },
+    emit(type, event = {}) {
+      for (const fn of winListeners.get(type) || []) fn(event);
+    },
+    focus() {},
+    location: { href: "http://localhost/", hostname: "localhost" },
+    visualViewport,
+  };
+  if (notificationImpl !== undefined) window.Notification = notificationImpl;
   const localStorage = {
-    store: new Map(),
+    store: new Map(Object.entries(initialStore || {})),
     getItem(key) {
       return this.store.has(key) ? this.store.get(key) : null;
     },
@@ -693,6 +785,7 @@ export function loadApp({ fetch: fetchImpl } = {}) {
   const context = {
     console,
     renderMarkdown,
+    patchMarkdownEl,
     escapeHtml,
     parseSkillBlock,
     parseAttachmentBlock,
@@ -704,6 +797,7 @@ export function loadApp({ fetch: fetchImpl } = {}) {
     shouldNotifyDone,
     document,
     window,
+    location: window.location,
     localStorage,
     fetch,
     navigator: { clipboard: { writeText: async () => {} }, serviceWorker: null, permissions: null },
@@ -736,19 +830,22 @@ export function loadApp({ fetch: fetchImpl } = {}) {
       return 0;
     },
     cancelAnimationFrame() {},
-    matchMedia: () => media,
+    matchMedia: makeMedia,
     alert() {},
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
   };
+  if (notificationImpl !== undefined) context.Notification = notificationImpl;
   context.globalThis = context;
   vm.createContext(context);
-  vm.runInContext(appSource(), context, { filename: "public/js/app.js" });
+  APP_SCRIPT.runInContext(context);
   const app = context.__app;
   if (!app) throw new Error("app internals were not exposed");
   // 把消息容器挂到文档里，结构变更记录才能判断节点是否仍然连接。
   if (app.el && app.el.messages && !app.el.messages.parentNode) {
     document.body.appendChild(app.el.messages);
   }
+  if (app.el && app.el.modalLayer) app.el.modalLayer.hidden = true;
+  if (app.el && app.el.menuLayer) app.el.menuLayer.hidden = true;
   return { ...app, document, window, localStorage, navigator: context.navigator, fetchCalls: calls, trace: document.trace };
 }
 

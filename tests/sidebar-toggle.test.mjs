@@ -3,26 +3,11 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { jsonResponse, loadApp } from "./helpers/frontend.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CSS = readFileSync(join(ROOT, "public/styles.css"), "utf8");
-const JS = readFileSync(join(ROOT, "public/js/app.js"), "utf8");
 const HTML = readFileSync(join(ROOT, "public/index.html"), "utf8");
-
-function functionSource(name) {
-  const start = JS.indexOf("function " + name + "(");
-  assert.notEqual(start, -1, "missing function " + name);
-  const brace = JS.indexOf("{", start);
-  let depth = 0;
-  for (let i = brace; i < JS.length; i += 1) {
-    if (JS[i] === "{") depth += 1;
-    else if (JS[i] === "}") {
-      depth -= 1;
-      if (depth === 0) return JS.slice(start, i + 1);
-    }
-  }
-  assert.fail("unclosed function " + name);
-}
 
 function cssBlock(selector) {
   const re = new RegExp("(?:^|\\n)" + selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}");
@@ -70,54 +55,67 @@ describe("sidebar open and close motion", () => {
     const midClose = cssBlock(".app.sidebar-animating.sidebar-hidden .sidebar");
     assert.match(midClose, /visibility:\s*visible/);
 
-    const sync = functionSource("syncSidebarAvailability");
-    assert.match(sync, /sidebarVisible\(\)/);
-    assert.match(sync, /removeAttribute\("inert"\)/);
-    assert.match(sync, /setAttribute\("inert", ""\)/);
-    assert.match(functionSource("syncNavToggle"), /syncSidebarAvailability\(\)/);
-    assert.match(functionSource("finishSidebarToggle"), /classList\.remove\("sidebar-animating"\)/);
-    assert.match(functionSource("finishSidebarToggle"), /syncSidebarAvailability\(\)/);
+    const app = loadApp();
+    app.toggleSidebar();
+    assert.equal(app.el.app.classList.contains("sidebar-hidden"), true);
+    assert.equal(app.el.app.classList.contains("sidebar-animating"), true);
+    assert.equal(app.el.sidebar.hasAttribute("inert"), true, "hidden desktop sidebar must be inert");
+
+    app.finishSidebarToggle();
+    assert.equal(app.el.app.classList.contains("sidebar-animating"), false);
+    assert.equal(app.el.sidebar.hasAttribute("inert"), true);
+
+    app.toggleSidebar();
+    assert.equal(app.el.app.classList.contains("sidebar-hidden"), false);
+    assert.equal(app.el.sidebar.hasAttribute("inert"), false, "visible sidebar must remove inert");
   });
 
-  it("preserves overlay, persistence, and close paths, and does not animate first load or resize", () => {
-    const toggle = functionSource("toggleSidebar");
-    assert.match(toggle, /innerWidth <= 900[\s\S]*sidebar-open/);
-    assert.match(toggle, /sidebar-hidden/);
-    assert.match(toggle, /localStorage\.setItem\("piwebui\.sidebar"/);
-    assert.match(toggle, /beginSidebarToggle\(\)/);
-    assert.doesNotMatch(functionSource("boot"), /sidebar-animating|beginSidebarToggle/);
-    assert.match(functionSource("boot"), /classList\.add\("sidebar-hidden"\)/);
+  it("preserves overlay, persistence, and close paths, and does not animate first load or resize", async () => {
+    // Desktop toggle persists hidden/open
+    const desktop = loadApp({ innerWidth: 1200 });
+    desktop.bindEvents();
+    desktop.toggleSidebar();
+    assert.equal(desktop.localStorage.getItem("piwebui.sidebar"), "hidden");
+    assert.equal(desktop.el.app.classList.contains("sidebar-animating"), true);
+    desktop.window.emit("resize");
+    assert.equal(desktop.el.app.classList.contains("sidebar-animating"), false, "resize clears sidebar-animating");
 
-    assert.match(JS, /scrim[\s\S]{0,180}remove\("sidebar-open"\)[\s\S]{0,80}beginSidebarToggle\(\)/);
-    assert.match(JS, /innerWidth <= 900[\s\S]{0,120}remove\("sidebar-open"\)[\s\S]{0,80}beginSidebarToggle\(\)/);
+    // Mobile overlay drawer toggle & scrim close
+    const mobile = loadApp({ innerWidth: 390 });
+    mobile.bindEvents();
+    mobile.toggleSidebar();
+    assert.equal(mobile.el.app.classList.contains("sidebar-open"), true);
+    assert.equal(mobile.el.app.classList.contains("sidebar-hidden"), false);
+    mobile.el.scrim.click();
+    assert.equal(mobile.el.app.classList.contains("sidebar-open"), false);
+    assert.equal(mobile.el.app.classList.contains("sidebar-animating"), true);
 
-    const begin = functionSource("beginSidebarToggle");
-    assert.match(begin, /classList\.add\("sidebar-animating"\)/);
-    assert.match(begin, /clearTimeout\(sidebarToggleTimer\)/);
-    assert.match(begin, /SIDEBAR_TOGGLE_MS \+ 40/);
-    assert.doesNotMatch(begin, /classList\.remove\("sidebar-animating"\)/);
+    // Boot restores saved hidden state WITHOUT animating first load
+    const saved = loadApp({
+      localStorage: { "piwebui.sidebar": "hidden" },
+      fetch: async () => jsonResponse({ sessions: [], workspace: "/ws", models: [], commands: [], templates: [] }),
+    });
+    await saved.boot();
+    assert.equal(saved.el.app.classList.contains("sidebar-hidden"), true);
+    assert.equal(saved.el.app.classList.contains("sidebar-animating"), false, "first load must not animate");
 
-    const resize = JS.slice(JS.indexOf('window.addEventListener("resize"'));
-    assert.match(resize, /finishSidebarToggle\(\)/);
-
-    const mobile = CSS.slice(CSS.indexOf("@media (max-width: 900px)"));
-    const mobileEnd = mobile.indexOf("@media (max-width: 520px)");
-    const mobileCss = mobile.slice(0, mobileEnd);
+    const mobileCss = CSS.slice(CSS.indexOf("@media screen and (max-width: 900px)"), CSS.indexOf("@media screen and (max-width: 560px)"));
     assert.match(mobileCss, /\.sidebar-slot\s*\{\s*display:\s*contents/);
-    assert.match(mobileCss, /transform:\s*translateX\(-102%\)/);
-    assert.match(mobileCss, /\.app\.sidebar-open \.sidebar[\s\S]*transform:\s*translateX\(0\)/);
+    assert.match(mobileCss, /transform:\s*translate3d\(-102%,\s*0,\s*0\)/);
+    assert.match(mobileCss, /\.app\.sidebar-open \.sidebar\s*\{[^}]*transform:\s*translate3d\(0,\s*0,\s*0\)/);
     assert.match(mobileCss, /\.app\.sidebar-animating\s*\{\s*transition:\s*none/);
     assert.match(mobileCss, /\.app\.sidebar-open \.scrim/);
     assert.match(mobileCss, /display:\s*block/);
   });
 
   it("skips the toggle motion when the user prefers reduced motion", () => {
-    const begin = functionSource("beginSidebarToggle");
-    assert.match(functionSource("prefersReducedSidebarMotion"), /prefers-reduced-motion:\s*reduce/);
-    assert.match(begin, /prefersReducedSidebarMotion\(\)[\s\S]*finishSidebarToggle\(\)/);
+    const reduced = loadApp({ matchMedia: (q) => q.includes("prefers-reduced-motion") });
+    reduced.toggleSidebar();
+    assert.equal(reduced.el.app.classList.contains("sidebar-hidden"), true);
+    assert.equal(reduced.el.app.classList.contains("sidebar-animating"), false, "reduced motion must finish immediately");
     assert.match(
       CSS,
-      /prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.app\.sidebar-animating,\s*\.app\.sidebar-animating \.sidebar\s*\{\s*transition:\s*none/,
+      /prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.app\.sidebar-animating,\s*\.app\.sidebar-animating \.sidebar[^{]*\{\s*transition:\s*none/,
     );
   });
 });

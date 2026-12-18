@@ -166,7 +166,7 @@ describe("composer send recovery and queueing", () => {
     // 默认透明且不接收指针，悬停 / 键盘聚焦这条排队消息时才出现。
     assert.match(CSS, /\.queue-act\s*\{[^}]*opacity:\s*0;/);
     assert.match(CSS, /\.queue-act\s*\{[^}]*pointer-events:\s*none;/);
-    assert.match(CSS, /\.queue-item:hover \.queue-act,\s*\n\.queue-item:focus-within \.queue-act\s*\{[^}]*opacity:\s*1;/);
+    assert.match(CSS, /\.queue-item:hover \.queue-act,\s*\.queue-item:focus-within \.queue-act\s*\{[^}]*opacity:\s*1;/);
     assert.match(CSS, /\.queue-item:focus-within \.queue-act[^{]*\{[^}]*pointer-events:\s*auto;/);
   });
 
