@@ -46,6 +46,9 @@ const state = {
   searchSeq: 0, searchTimer: 0, searchAbort: null,
   sessionLayout: "grouped", pinnedOpen: true, chatsOpen: true, archivedOpen: false,
   menuAnchor: null, es: null, statusEs: null, statusRefreshTimer: 0, runtime: new Map(), lastSeq: 0,
+  streamGraceTimer: 0, streamRetryTimer: 0, streamRetryCount: 0, streamNeedsResume: false,
+  statusRetryTimer: 0, statusRetryCount: 0, statusNeedsResume: false, lastHiddenAt: 0, bootFailed: false,
+  pwaResetting: false,
   queued: { steering: [], followUp: [], local: [], images: [] }, queue: 0, queueBusy: false, queueSeq: 0,
   pendingQueueEvent: null, sessionEpoch: 0, wakingPromise: null, stopping: false, slash: null,
   activity: "", railActive: null, task: createTaskState(), ctxPercent: null, ctxWarnDismissedFor: "",
@@ -58,6 +61,17 @@ const store = {
   json(k, fb = null) { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : fb; } catch { return fb; } },
   setJson(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } },
 };
+
+const PWA_STALE_MS = 30 * 60 * 1000;
+const PWA_ALIVE_KEY = "piwebui.pwa.alive";
+const PWA_LAST_ACTIVE_KEY = "piwebui.pwa.lastActiveAt";
+const isStandalonePwa = () => Boolean(window.matchMedia?.("(display-mode: standalone)")?.matches || window.navigator?.standalone === true);
+function readSessionFlag(key) {
+  try { return window.sessionStorage.getItem(key); } catch { return null; }
+}
+function writeSessionFlag(key, val) {
+  try { window.sessionStorage.setItem(key, String(val)); } catch { /* ignore */ }
+}
 
 const MODEL_ICONS = [
   ["glm", "glm"], ["kimi", "kimi", 1], ["deepseek", "deepseek"], ["qwen", "qwen"], ["minimax", "minimax"],
@@ -139,7 +153,7 @@ async function api(path, body, opts = {}) {
       state.authEnabled = true;
       if (!opts.skipAuthPrompt && !state.authModalOpen) {
         closeEventStreams();
-        openAuthModal({ onAuthenticated: () => location.reload() });
+        openAuthModal({ onAuthenticated: () => { writeSessionFlag(PWA_ALIVE_KEY, "1"); location.reload(); } });
       }
     }
     const err = new Error(data.error || "HTTP " + response.status);
@@ -1820,14 +1834,28 @@ function updateWorking() {
     el.messages.appendChild(node);
     scrollBottom();
   }
-  node.classList.toggle("no-spin", !view.showSpinner);
-  node.classList.remove("is-busy", "is-wait", "is-error", "is-warn", "is-done", "is-stop", "is-idle");
-  node.classList.add("is-" + (view.tone || "idle"));
+  const reconnecting = view.phase === "disconnected" && state.task.connection === "reconnecting";
+  const down = view.phase === "disconnected" && state.task.connection === "down";
+  node.classList.toggle("no-spin", !view.showSpinner && !reconnecting);
+  node.classList.remove("is-busy", "is-wait", "is-error", "is-warn", "is-done", "is-stop", "is-idle", "is-reconnecting");
+  node.classList.add(reconnecting ? "is-reconnecting" : "is-" + (view.tone || "idle"));
   node.setAttribute("aria-live", view.live || "polite");
   node.setAttribute("aria-atomic", "true");
   const labelNode = node.querySelector(".working-label");
-  const label = view.label || state.activity || "正在处理你的请求";
+  const label = reconnecting ? "正在重新连接…" : (view.label || state.activity || "正在处理你的请求");
   if (labelNode && labelNode.textContent !== label) labelNode.textContent = label;
+  let retryBtn = node.querySelector(".working-retry");
+  if (down) {
+    if (!retryBtn) {
+      retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "working-retry";
+      retryBtn.textContent = "立即重试";
+      retryBtn.addEventListener("click", () => { void retryStreamNow(); });
+      const rateNode = node.querySelector(".working-rate");
+      if (rateNode) node.insertBefore(retryBtn, rateNode); else node.appendChild(retryBtn);
+    }
+  } else if (retryBtn) retryBtn.remove();
   const rateNode = node.querySelector(".working-rate");
   if (rateNode) {
     const r = state.streaming ? liveTokenRate() : null;
@@ -1900,8 +1928,18 @@ function clearDraftFor(file) {
 }
 function restoreDraftFor(file) { if (el.input) el.input.value = draftTextFor(file); autosize(); updateSendState(); }
 
-window.addEventListener("pagehide", flushDraftSave);
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushDraftSave(); });
+window.addEventListener("pagehide", () => {
+  state.lastHiddenAt = Date.now(); flushDraftSave();
+  store.set(PWA_LAST_ACTIVE_KEY, String(Date.now()));
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    state.lastHiddenAt = Date.now(); flushDraftSave();
+    store.set(PWA_LAST_ACTIVE_KEY, String(Date.now()));
+  } else resumeConnectionsIfNeeded();
+});
+window.addEventListener("pageshow", (event) => { if (event.persisted) resumeConnectionsIfNeeded(); });
+window.addEventListener("online", () => resumeConnectionsIfNeeded());
 
 function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
   const switched = state.key !== snapshot.key;
@@ -2002,20 +2040,29 @@ async function newSession(options = {}) {
   await applySavedDefaults();
 }
 
-function connectStream() {
+function connectStream(options = {}) {
   if (state.es) { state.es.close(); state.es = null; }
+  if (!options.keepGrace && state.streamGraceTimer) { clearTimeout(state.streamGraceTimer); state.streamGraceTimer = 0; }
+  if (state.streamRetryTimer) { clearTimeout(state.streamRetryTimer); state.streamRetryTimer = 0; }
+  state.streamNeedsResume = false;
   state.lastSeq = 0; let helloed = false;
   state.replaying = true; dispatchTask({ type: "__replay", on: true });
-  const source = new EventSource("/api/events?key=" + encodeURIComponent(state.key));
+  const source = new EventSource("/api/events?key=" + encodeURIComponent(state.key) + (state.file ? "&file=" + encodeURIComponent(state.file) : ""));
   state.es = source;
   source.addEventListener("hello", (event) => {
     if (state.es !== source) return;
     state.lastSeq = (parseJson(event.data || "{}") || {}).seq || 0;
+    if (state.streamGraceTimer) { clearTimeout(state.streamGraceTimer); state.streamGraceTimer = 0; }
+    if (state.streamRetryTimer) { clearTimeout(state.streamRetryTimer); state.streamRetryTimer = 0; }
+    state.streamRetryCount = 0;
+    state.streamNeedsResume = false;
     state.replaying = false;
     dispatchTask({ type: "__replay", on: false });
     dispatchTask({ type: "__connection", status: "open" });
-    if (helloed) resync();
-    helloed = true; ensureLiveRate(); syncConnectionHint("已连接"); updateWorking();
+    ensureLiveRate(); syncConnectionHint("已连接"); updateWorking();
+    const shouldResync = Boolean(options.resyncOnHello) || helloed;
+    helloed = true;
+    if (shouldResync) resync();
   });
   source.addEventListener("pi", (event) => {
     if (state.es !== source) return;
@@ -2027,22 +2074,174 @@ function connectStream() {
   });
   source.onerror = () => {
     if (state.es !== source) return;
-    state.replaying = true; dispatchTask({ type: "__connection", status: "reconnecting" });
-    syncConnectionHint(); updateWorking();
+    if (document.visibilityState === "hidden") {
+      source.close(); state.es = null;
+      state.streamNeedsResume = true;
+      if (state.streamGraceTimer) { clearTimeout(state.streamGraceTimer); state.streamGraceTimer = 0; }
+      if (state.streamRetryTimer) { clearTimeout(state.streamRetryTimer); state.streamRetryTimer = 0; }
+      return;
+    }
+    state.replaying = true;
+    if (!state.streamGraceTimer && state.task.connection === "open") {
+      state.streamGraceTimer = setTimeout(() => {
+        state.streamGraceTimer = 0;
+        if (state.es && state.es.readyState === EventSource.OPEN) return;
+        if (document.visibilityState === "hidden") return;
+        dispatchTask({ type: "__connection", status: "reconnecting" });
+        syncConnectionHint(); updateWorking();
+      }, 2500);
+    }
+    source.close();
+    if (state.es === source) state.es = null;
+    scheduleStreamRetry();
   };
 }
 
+const STREAM_RETRY_DELAYS = [1000, 2000, 4000, 8000, 10000];
+
+function scheduleStreamRetry() {
+  if (state.streamRetryTimer) return;
+  const delay = STREAM_RETRY_DELAYS[Math.min(state.streamRetryCount, STREAM_RETRY_DELAYS.length - 1)];
+  state.streamRetryTimer = setTimeout(async () => {
+    state.streamRetryTimer = 0;
+    if (document.visibilityState === "hidden") { state.streamNeedsResume = true; return; }
+    if (state.authModalOpen || !state.key || state.dormant) return;
+    state.streamRetryCount += 1;
+    if (state.streamRetryCount >= 2) {
+      let authOk = false;
+      try {
+        const res = await fetch("/api/auth/status");
+        if (res.ok) {
+          const auth = await res.json().catch(() => null);
+          if (auth) {
+            if (auth.enabled && !auth.authenticated) {
+              closeEventStreams();
+              openAuthModal({ onAuthenticated: () => { writeSessionFlag(PWA_ALIVE_KEY, "1"); location.reload(); } });
+              return;
+            }
+            authOk = true;
+          }
+        }
+      } catch { /* ignore */ }
+      if (authOk && !state.file && state.messages.length === 0 && !state.streaming) {
+        try { await newSession(); return; } catch { /* fall through to regular retry */ }
+      }
+    }
+    if (state.authModalOpen || !state.key || state.dormant) return;
+    if (document.visibilityState === "hidden") { state.streamNeedsResume = true; return; }
+    if (state.streamRetryCount >= 3) {
+      dispatchTask({ type: "__connection", status: "down" });
+      syncConnectionHint("后端未连接"); updateWorking();
+    }
+    connectStream({ keepGrace: true, resyncOnHello: true });
+  }, delay);
+}
+
+async function retryStreamNow() {
+  if (state.streamRetryTimer) { clearTimeout(state.streamRetryTimer); state.streamRetryTimer = 0; }
+  if (state.streamGraceTimer) { clearTimeout(state.streamGraceTimer); state.streamGraceTimer = 0; }
+  state.streamRetryCount = 0;
+  state.streamNeedsResume = false;
+  if (state.bootFailed && !state.key) {
+    state.bootFailed = false;
+    return loadAppAfterAuth();
+  }
+  if (state.key && !state.dormant) {
+    dispatchTask({ type: "__connection", status: "reconnecting" });
+    syncConnectionHint(); updateWorking();
+    connectStream({ resyncOnHello: true });
+    return;
+  }
+  if (!state.key && state.file) {
+    try { await openSession(state.file, { lazy: false }); } catch (e) { toast("重新打开会话失败：" + e.message, "error"); }
+  }
+}
+
+async function resumeConnectionsIfNeeded() {
+  if (state.authModalOpen || state.needsWorkspace) return;
+  if (state.bootFailed && !state.key) {
+    state.bootFailed = false;
+    void loadAppAfterAuth();
+    return;
+  }
+  const hiddenAt = state.lastHiddenAt || (Number(store.get(PWA_LAST_ACTIVE_KEY, "0")) || 0);
+  const awayMs = hiddenAt > 0 ? Date.now() - hiddenAt : 0;
+  if (isStandalonePwa() && awayMs >= PWA_STALE_MS && !state.pwaResetting && !state.streaming && !state.task?.waiting && (state.file || state.messages.length > 0)) {
+    state.lastHiddenAt = 0;
+    store.set(PWA_LAST_ACTIVE_KEY, String(Date.now()));
+    if (!state.statusEs || state.statusEs.readyState === EventSource.CLOSED || state.statusNeedsResume) connectSessionEvents();
+    state.pwaResetting = true;
+    let opened = false;
+    try {
+      flushDraftSave();
+      await newSession({ resetComposer: true });
+      opened = true;
+    } catch { /* fall through to regular reconnect */ }
+    finally { state.pwaResetting = false; }
+    if (opened) return;
+  } else {
+    store.set(PWA_LAST_ACTIVE_KEY, String(Date.now()));
+  }
+  if (!state.statusEs || state.statusEs.readyState === EventSource.CLOSED || state.statusNeedsResume) {
+    connectSessionEvents();
+  }
+  if (state.key && !state.dormant) {
+    if (!state.es || state.es.readyState !== EventSource.OPEN || state.streamNeedsResume || awayMs >= 10000) {
+      connectStream({ resyncOnHello: true });
+    }
+  }
+  state.lastHiddenAt = 0;
+}
+
+const STATUS_RETRY_DELAYS = [2000, 4000, 8000, 15000];
+
+function resetStatusRetry() {
+  state.statusRetryCount = 0;
+  state.statusNeedsResume = false;
+  if (state.statusRetryTimer) { clearTimeout(state.statusRetryTimer); state.statusRetryTimer = 0; }
+}
+
+function scheduleStatusRetry() {
+  if (state.statusRetryTimer) return;
+  const delay = STATUS_RETRY_DELAYS[Math.min(state.statusRetryCount, STATUS_RETRY_DELAYS.length - 1)];
+  state.statusRetryTimer = setTimeout(() => {
+    state.statusRetryTimer = 0;
+    if (document.visibilityState === "hidden") { state.statusNeedsResume = true; return; }
+    if (state.authModalOpen) return;
+    state.statusRetryCount += 1;
+    connectSessionEvents();
+  }, delay);
+}
+
 function connectSessionEvents() {
-  if (state.statusEs) state.statusEs.close();
+  if (state.statusRetryTimer) { clearTimeout(state.statusRetryTimer); state.statusRetryTimer = 0; }
+  if (state.statusEs) { state.statusEs.close(); state.statusEs = null; }
+  state.statusNeedsResume = false;
   const source = new EventSource("/api/session-events");
   state.statusEs = source;
+  source.onopen = () => { if (state.statusEs !== source) return; resetStatusRetry(); };
   source.addEventListener("status", (event) => {
+    if (state.statusEs !== source) return;
+    resetStatusRetry();
     const statuses = new Map(Object.entries((parseJson(event.data || "{}") || {}).statuses || {}));
     noteFinishedInBackground(state.runtime, statuses);
     state.runtime = statuses;
     renderSessions();
     if (!state.statusRefreshTimer) state.statusRefreshTimer = setTimeout(() => { state.statusRefreshTimer = 0; refreshSessions(); }, 600);
   });
+  source.onerror = () => {
+    if (state.statusEs !== source) return;
+    if (document.visibilityState === "hidden") {
+      if (state.statusRetryTimer) { clearTimeout(state.statusRetryTimer); state.statusRetryTimer = 0; }
+      source.close(); state.statusEs = null;
+      state.statusNeedsResume = true;
+      return;
+    }
+    source.close();
+    if (state.statusEs === source) state.statusEs = null;
+    if (state.authModalOpen) return;
+    scheduleStatusRetry();
+  };
 }
 
 const isViewing = () => document.visibilityState === "visible" && document.hasFocus();
@@ -2058,8 +2257,10 @@ async function markSeen(force = false) {
 async function resync() {
   if (!state.key) return;
   const expectedKey = state.key, epoch = state.sessionEpoch, seq = nextSessionsSeq();
+  const body = { key: expectedKey };
+  if (state.file) body.file = state.file;
   try {
-    const snap = await api("/api/session/snapshot", { key: expectedKey });
+    const snap = await api("/api/session/snapshot", body);
     if (state.key === expectedKey && state.sessionEpoch === epoch) applySnapshot(snap, seq);
   } catch { /* ignore */ }
 }
@@ -2608,6 +2809,7 @@ function removeQueuedOccurrence(queues, raw) {
 
 function sendQueuedRaw(raw, behavior, images) {
   const body = { key: state.key, message: raw, behavior }, list = images || takeQueuedImages(raw);
+  if (state.file) body.file = state.file;
   if (list?.length) body.images = list;
   return api("/api/chat", body);
 }
@@ -2701,6 +2903,7 @@ async function sendMessage() {
   const images = pending.filter((i) => i.kind !== "file").map((i) => ({ type: "image", data: i.data, mimeType: i.mime }));
   const outgoing = appendAttachmentContext(text, pending.filter((i) => i.kind === "file" && i.storedPath)) || (images.length ? "请看这张图片。" : text);
   const body = { key: state.key, message: outgoing };
+  if (state.file) body.file = state.file;
   if (images.length) body.images = images;
   if (state.streaming) body.behavior = "followUp";
   if (requestTooLarge(body)) { restoreTyped(); return toast(requestTooLargeMessage(body), "error"); }
@@ -2731,9 +2934,11 @@ async function sendMessage() {
 async function abortRun() {
   if (!state.key || state.stopping) return;
   const targetKey = state.key, epoch = state.sessionEpoch;
+  const body = { key: targetKey };
+  if (state.file) body.file = state.file;
   state.stopping = true;
   try {
-    await api("/api/abort", { key: targetKey });
+    await api("/api/abort", body);
     if (state.key !== targetKey || state.sessionEpoch !== epoch) return;
     toast("已请求停止"); dispatchTask({ type: "__ui_resolved" });
     const seq = nextSessionsSeq();
@@ -3134,6 +3339,13 @@ function openModal(options) {
 function closeEventStreams() {
   if (state.es) { state.es.close(); state.es = null; }
   if (state.statusEs) { state.statusEs.close(); state.statusEs = null; }
+  if (state.streamGraceTimer) { clearTimeout(state.streamGraceTimer); state.streamGraceTimer = 0; }
+  if (state.streamRetryTimer) { clearTimeout(state.streamRetryTimer); state.streamRetryTimer = 0; }
+  if (state.statusRetryTimer) { clearTimeout(state.statusRetryTimer); state.statusRetryTimer = 0; }
+  state.streamNeedsResume = false;
+  state.statusNeedsResume = false;
+  state.streamRetryCount = 0;
+  state.statusRetryCount = 0;
 }
 
 function openAuthModal({ onAuthenticated } = {}) {
@@ -3872,11 +4084,26 @@ function syncSessionPad() {
 }
 const scheduleSessionPad = () => { if (!padRaf) padRaf = requestAnimationFrame(() => { padRaf = 0; syncSessionPad(); }); };
 
+const BOOTSTRAP_RETRY_DELAYS = [800, 1600];
+
+async function fetchBootstrap(inc) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await api("/api/bootstrap" + inc, undefined, { skipAuthPrompt: true });
+    } catch (e) {
+      const retryable = !e?.status || e.status >= 500;
+      if (!retryable || attempt >= BOOTSTRAP_RETRY_DELAYS.length) throw e;
+      await new Promise((resolve) => setTimeout(resolve, BOOTSTRAP_RETRY_DELAYS[attempt]));
+    }
+  }
+}
+
 async function loadAppAfterAuth() {
   const last = store.json("piwebui.last");
   try {
     const inc = last?.file ? "?include=" + encodeURIComponent(last.file) : "";
-    const boot = await api("/api/bootstrap" + inc, undefined, { skipAuthPrompt: true });
+    const boot = await fetchBootstrap(inc);
+    state.bootFailed = false;
     Object.assign(state, {
       workspace: boot.workspace || "", needsWorkspace: Boolean(boot.needsWorkspace), workspaceError: boot.workspaceError || "",
       platform: boot.platform || "", canNativePick: Boolean(boot.canNativePick), authEnabled: Boolean(boot.authEnabled),
@@ -3885,13 +4112,20 @@ async function loadAppAfterAuth() {
     if (state.workspace) rememberWorkspace(state.workspace);
     updateWorkspace(); updateWorkspaceGate(); renderSessions(); updateHeader(); connectSessionEvents(); loadTemplates();
     if (state.needsWorkspace) { renderThread(); if (state.workspaceError) toast(state.workspaceError, "error"); return openWorkspacePicker(); }
+    const wasAlive = readSessionFlag(PWA_ALIVE_KEY) === "1";
+    const lastActiveAt = Number(store.get(PWA_LAST_ACTIVE_KEY, "0")) || 0;
+    const stale = lastActiveAt > 0 && (Date.now() - lastActiveAt) >= PWA_STALE_MS;
+    writeSessionFlag(PWA_ALIVE_KEY, "1");
+    store.set(PWA_LAST_ACTIVE_KEY, String(Date.now()));
     const existing = last?.file ? (state.sessions.find((s) => s.file === last.file) || (last.id ? state.sessions.find((s) => s.id === last.id) : null)) : null;
-    if (existing) await openSession(existing.file, { lazy: false }); else await newSession();
+    if (isStandalonePwa() && (!wasAlive || stale)) await newSession();
+    else if (existing) await openSession(existing.file, { lazy: false }); else await newSession();
   } catch (e) {
     if (e?.status === 401 && e?.data?.code === "auth_required") {
       state.authEnabled = true; closeEventStreams(); syncConnectionHint("等待登录");
       return openAuthModal({ onAuthenticated: () => void loadAppAfterAuth() });
     }
+    state.bootFailed = true;
     dispatchTask({ type: "__connection", status: "down" }); syncConnectionHint("后端未连接"); updateWorking();
     toast("无法连接后端：" + e.message, "error");
   }

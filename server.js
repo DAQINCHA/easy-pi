@@ -363,7 +363,8 @@ async function handleApi(req, res, url) {
       return openSSE(req, res, pool.statusClients, ["event: status\ndata: " + JSON.stringify({ statuses: pool.statusSnapshot() }) + "\n\n"]);
     }
     if (path === "/api/events") {
-      const bridge = await pool.ensureBridge(url.searchParams.get("key") || "");
+      const file = url.searchParams.get("file") || "";
+      const bridge = await pool.ensureBridge(url.searchParams.get("key") || "", { file });
       const since = Number(url.searchParams.get("since") || req.headers["last-event-id"] || 0);
       const chunks = [];
       if (since > 0) {
@@ -460,7 +461,7 @@ async function handleApi(req, res, url) {
     pool.forgetDormantFile(target);
     const doomed = [];
     for (const [k, b] of pool.bridges) if (b.sessionFile && samePath(b.sessionFile, target)) doomed.push(k);
-    for (const k of doomed) { pool.sessionRuntime.delete(k.replace(/^s:/, "")); pool.bridgeDispose(k); }
+    for (const k of doomed) { pool.sessionRuntime.delete(k.replace(/^s:/, "")); pool.bridgeDispose(k, { rememberDormant: false }); }
     if (doomed.length) { pool.broadcastStatus(); await new Promise((r) => setTimeout(r, 300)); }
     try { unlinkSync(target); } catch (e) { if (e.code !== "ENOENT") return json(res, 500, { error: "删除失败：" + e.message }); }
     invalidateSessions();
@@ -483,14 +484,14 @@ async function handleApi(req, res, url) {
     pool.forgetDormantFile(file);
     return json(res, 200, { ...(await pool.snapshot(bridge)), dormant: false });
   }
-  if (path === "/api/session/snapshot") return json(res, 200, await pool.snapshot(await pool.ensureBridge(body.key)));
+  if (path === "/api/session/snapshot") return json(res, 200, await pool.snapshot(await pool.ensureBridge(body.key, { file: body.file })));
   if (path === "/api/fork-messages") {
-    const bridge = await pool.ensureBridge(body.key);
+    const bridge = await pool.ensureBridge(body.key, { file: body.file });
     const r = await pool.command(bridge, { type: "get_fork_messages" });
     return json(res, 200, await pool.forkAndBranch(bridge, r.data?.messages || []));
   }
   if (path === "/api/chat") {
-    const bridge = await pool.ensureBridge(body.key);
+    const bridge = await pool.ensureBridge(body.key, { file: body.file });
     const message = String(body.message || "");
     if (!message.trim() && !(body.images || []).length) return json(res, 400, { error: "empty message" });
     if (reservedTreeCommand(message)) {
@@ -506,7 +507,7 @@ async function handleApi(req, res, url) {
     return json(res, 200, { disposition: started.data?.disposition || "started" });
   }
   if (path === "/api/command") {
-    const bridge = await pool.ensureBridge(body.key);
+    const bridge = await pool.ensureBridge(body.key, { file: body.file });
     const name = String(body.command?.type || body.type || "");
     const allowed = COMMAND_FIELDS[name];
     if (!allowed) return json(res, 400, { error: "command not allowed: " + name });
@@ -528,7 +529,7 @@ async function handleApi(req, res, url) {
     return json(res, 200, { success: response.success, data: response.data || null, error: response.error || null });
   }
   if (path === "/api/abort") {
-    const bridge = await pool.ensureBridge(body.key);
+    const bridge = await pool.ensureBridge(body.key, { file: body.file });
     const r = await bridge.send({ type: "abort" }, 180000);
     if (!r.success) return json(res, 400, { error: r.error || "abort failed" });
     bridge.streaming = false;
@@ -544,14 +545,14 @@ async function handleApi(req, res, url) {
     return json(res, 200, { success: r.success });
   }
   if (path === "/api/rename") {
-    const bridge = await pool.ensureBridge(body.key);
+    const bridge = await pool.ensureBridge(body.key, { file: body.file });
     const r = await bridge.send({ type: "set_session_name", name: String(body.name || "").slice(0, 120) });
     invalidateSessions();
     if (!r.success) return json(res, 400, { error: r.error || "rename failed" });
     return json(res, 200, { success: true });
   }
   if (path === "/api/stats") {
-    const bridge = await pool.ensureBridge(body.key);
+    const bridge = await pool.ensureBridge(body.key, { file: body.file });
     return json(res, 200, (await pool.command(bridge, { type: "get_session_stats" })).data || {});
   }
   return json(res, 404, { error: "not found" });
