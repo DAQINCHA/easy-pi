@@ -10,7 +10,7 @@ import { reservedTreeCommand, samePath } from "./lib/tree-nav.js";
 import {
   FileAccessError, classifyFile, cleanupUnreferencedUploads, fileHeaders,
   imageMediaType, isTrustedOrigin, parseFilenameHeader, previewPayload,
-  readRawBody, resolveWorkspaceFile, saveUpload,
+  readRawBody, resolveWorkspaceFile, saveUpload, videoMediaType,
 } from "./lib/files.js";
 import {
   listDirectories, readArchive, readFlags, readPinned, readSettings,
@@ -167,9 +167,47 @@ const sendFileError = (res, err) =>
     : json(res, 400, { error: err.message || String(err) });
 
 function streamFile(req, res, filePath, headers, size) {
-  res.writeHead(200, { ...headers, "content-length": size });
-  if (req.method === "HEAD") { res.end(); return; }
+  const base = { ...headers, "accept-ranges": "bytes" };
+  const rangeHeader = req.headers?.range;
+  if (typeof rangeHeader === "string" && /^bytes=/i.test(rangeHeader) && !rangeHeader.includes(",")) {
+    const fail = () => {
+      res.writeHead(416, { ...base, "content-range": "bytes */" + size, "content-length": 0 });
+      res.end();
+    };
+    const m = rangeHeader.match(/^bytes=(\d*)-(\d*)$/i);
+    if (!m || (!m[1] && !m[2]) || size === 0) return fail();
+    let start, end;
+    if (!m[1]) {
+      const suffix = Number(m[2]);
+      if (!Number.isSafeInteger(suffix) || suffix <= 0) return fail();
+      start = Math.max(0, size - suffix);
+      end = size - 1;
+    } else {
+      start = Number(m[1]);
+      const rawEnd = m[2] ? Number(m[2]) : size - 1;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(rawEnd)) return fail();
+      end = m[2] ? Math.min(rawEnd, size - 1) : size - 1;
+      if (start >= size || start > end) return fail();
+    }
+    res.writeHead(206, {
+      ...base,
+      "content-range": "bytes " + start + "-" + end + "/" + size,
+      "content-length": end - start + 1,
+    });
+    if (req.method === "HEAD") { res.end(); return; }
+    const stream = createReadStream(filePath, { start, end });
+    res.on("close", () => { if (!res.writableEnded) stream.destroy(); });
+    stream.on("error", () => {
+      if (!res.headersSent) res.writeHead(404).end("Not found");
+      else res.destroy();
+    });
+    stream.pipe(res);
+    return;
+  }
+  res.writeHead(200, { ...base, "content-length": size });
+  if (req.method === "HEAD" || size === 0) { res.end(); return; }
   const stream = createReadStream(filePath);
+  res.on("close", () => { if (!res.writableEnded) stream.destroy(); });
   stream.on("error", () => {
     if (!res.headersSent) res.writeHead(404).end("Not found");
     else res.destroy();
@@ -284,6 +322,9 @@ async function handleFileRequest(req, res, url) {
       const payload = previewPayload(info.path, classify);
       if (payload.preview === "image") {
         return streamFile(req, res, info.path, fileHeaders({ mode: "preview", filename: name, mediaType: imageMediaType(info.path) }), info.stat.size);
+      }
+      if (payload.preview === "video") {
+        return streamFile(req, res, info.path, fileHeaders({ mode: "preview", filename: name, mediaType: videoMediaType(info.path) }), info.stat.size);
       }
       return json(res, 200, { name, path: info.path, relativePath: display, size: info.stat.size, preview: payload.preview, text: payload.text || "", note: payload.note });
     } catch (e) { return sendFileError(res, e); }

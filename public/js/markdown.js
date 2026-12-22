@@ -102,6 +102,8 @@ export function parseAttachmentBlock(text) {
 
 const safeUrl = (url) => !/^\/api(?:\/|$|\?)/i.test(url) && (/^(https?:|mailto:)/i.test(url) || url.startsWith("/") || url.startsWith("#"));
 const SITE_PATHS = new Set(["/", "/index.html", "/styles.css", "/logo.svg", "/manifest.webmanifest", "/sw.js"]);
+const VIDEO_FILE_RE = /\.(?:mp4|webm|mov|m4v|ogv)$/i;
+export const isVideoFilePath = (path) => VIDEO_FILE_RE.test(String(path || "").trim());
 
 export function resolveMarkdownFileHref(href) {
   const url = String(href || "").trim();
@@ -244,7 +246,16 @@ function inline(raw) {
   if (text.includes("![")) {
     text = replaceLinks(text, (isImg, label, url) => {
       if (!isImg) return `[${label}](${url})`;
-      if (!/^https?:/i.test(url)) return label;
+      if (!/^https?:/i.test(url)) {
+        const cleanUrl = url.replace(tokenRe, "");
+        const filePath = resolveMarkdownFileHref(cleanUrl);
+        if (filePath && isVideoFilePath(filePath)) {
+          const href = "/api/file?path=" + encodeURIComponent(filePath) + "&mode=download";
+          const textLabel = label ? restore(escapeHtml(label)) : escapeHtml(filePath.split(/[\\/]/).pop() || filePath);
+          return keep('<a class="ws-file" href="' + escapeHtml(href) + '" data-ws-file="' + escapeHtml(filePath) + '">' + textLabel + '</a>');
+        }
+        return label;
+      }
       return keep(`<img src="${escapeHtml(url)}" alt="${escapeHtml(label)}" loading="lazy" referrerpolicy="no-referrer">`);
     });
   }

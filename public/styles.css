@@ -572,6 +572,24 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .tool-images img { display: block; max-width: min(320px, 100%); max-height: 240px; width: auto; height: auto; object-fit: contain; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg-elev-2); }
 .msg.assistant .body > .tool-images { margin: 10px 0 0; padding: 0; background: transparent; }
 .msg.assistant .body > .tool-images img { max-width: min(420px, 100%); max-height: 360px; }
+.reply-videos { display: flex; flex-direction: column; gap: 10px; margin: 10px 0 0; }
+.reply-video-card { width: min(560px, 100%); border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev-2); overflow: hidden; }
+.reply-video-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border-soft); }
+.reply-video-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.reply-video-name { font-size: 12.5px; font-weight: 500; color: var(--text-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reply-video-size { font-size: 11px; color: var(--text-4); }
+.reply-video-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.reply-video-btn { display: inline-flex; align-items: center; gap: 4px; padding: 5px 9px; min-height: 28px; border: 1px solid var(--border); border-radius: var(--radius); background: transparent; color: var(--text-2); font-size: 12px; line-height: 1; text-decoration: none; cursor: pointer; transition: background .16s var(--ease), color .16s var(--ease), border-color .16s var(--ease); }
+.reply-video-btn svg { width: 13px; height: 13px; flex: none; }
+.reply-video-btn:hover, .reply-video-btn:focus-visible { background: var(--bg-hover); color: var(--accent-fg); border-color: var(--bg-hover); }
+.reply-video-stage { background: var(--bg-code); }
+.reply-video-poster { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 180px; padding: 24px 16px; border: 0; background: var(--bg-code); color: var(--text-2); cursor: pointer; transition: background .16s var(--ease), color .16s var(--ease); }
+.reply-video-poster:hover, .reply-video-poster:focus-visible { background: var(--bg-hover); color: var(--accent-fg); }
+.reply-video-play-circle { display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 50%; border: 1.5px solid currentColor; background: transparent; color: currentColor; }
+.reply-video-play-circle svg { width: 20px; height: 20px; transform: translateX(1px); }
+.reply-video-poster-hint { font-size: 12px; color: inherit; }
+.reply-video-el { display: block; width: 100%; max-height: min(70vh, 640px); background: var(--bg-code); }
+.reply-video-err { margin: 0; padding: 18px 14px; font-size: 12px; line-height: 1.5; color: var(--text-3); }
 .tool-note { padding: 8px 12px; font-size: 12px; color: var(--text-4); }
 .diff { font-family: var(--font-mono); font-size: 12px; line-height: 1.6; }
 .diff-line { padding: 1px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -755,6 +773,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .file-preview .file-preview-note { margin: 0 0 10px; font-size: 12px; color: var(--text-3); line-height: 1.5; }
 .file-preview pre { margin: 0; max-height: min(60vh, 480px); overflow: auto; padding: 10px 12px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg-elev-2); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
 .file-preview img { display: block; max-width: 100%; max-height: min(60vh, 520px); border-radius: var(--radius); border: 1px solid var(--border); }
+.file-preview-video-wrap { display: flex; justify-content: center; }
+.file-preview-video { display: block; width: 100%; max-width: 100%; max-height: min(72vh, 760px); border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg-code); }
+.file-preview .file-preview-video-error { margin: 10px 0 0; color: var(--red); }
 .file-preview-tabs { display: flex; gap: 8px; margin-bottom: 10px; }
 .file-preview-frame { display: block; width: 100%; height: min(68vh, 640px); border: 1px solid var(--border); background: var(--paper); }
 .file-preview-source pre { max-height: min(68vh, 640px); }

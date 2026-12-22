@@ -1,4 +1,4 @@
-import { renderMarkdown, patchMarkdownEl, escapeHtml, parseSkillBlock, parseAttachmentBlock } from "./markdown.js";
+import { renderMarkdown, patchMarkdownEl, escapeHtml, parseSkillBlock, parseAttachmentBlock, resolveMarkdownFileHref, isVideoFilePath } from "./markdown.js";
 import {
   PHASE, connectionLabel, createTaskState, describeTask, reduceTaskState, shouldNotifyDone,
 } from "./task-status.js";
@@ -1403,9 +1403,11 @@ function patchAssistantChunk(prevNode, chunk, opts) {
   if (opts.foot?.html) desired.push({ kind: "foot", cls: opts.foot.cls, html: opts.foot.html });
 
   const prevProcs = new Map(), prevMds = new Map();
+  const prevVideos = directChildByClass(body, "reply-videos");
   let prevImgs = null, prevFoot = null, mdFallbackIdx = 0;
   for (const ch of body.childNodes) {
     if (ch.nodeType !== 1) continue;
+    if (ch === prevVideos) continue;
     if (ch.hasAttribute("data-proc-key")) prevProcs.set(ch.getAttribute("data-proc-key"), ch);
     else if (ch.classList.contains("markdown")) prevMds.set(ch.getAttribute("data-md-key") || ("md:" + mdFallbackIdx++), ch);
     else if (ch.classList.contains("tool-images")) prevImgs = ch;
@@ -1423,6 +1425,7 @@ function patchAssistantChunk(prevNode, chunk, opts) {
 
   for (const ch of Array.from(body.childNodes)) {
     if (ch.nodeType === 1) {
+      if (ch === prevVideos) continue;
       if (ch.hasAttribute("data-proc-key") && wantedProcs.has(ch.getAttribute("data-proc-key"))) continue;
       if (ch.classList.contains("markdown") && wantedMds.has(ch.getAttribute("data-md-key") || "")) continue;
       if (ch === prevImgs && wantImgs && prevImgs.__rawHtml === opts.replyImgHtml) continue;
@@ -1465,6 +1468,10 @@ function patchAssistantChunk(prevNode, chunk, opts) {
         if (elImg) { elImg.__rawHtml = d.html; body.insertBefore(elImg, cursor); }
       }
     } else if (d.kind === "foot") {
+      if (prevVideos && prevVideos.parentNode === body) {
+        if (prevVideos !== cursor) body.insertBefore(prevVideos, cursor);
+        cursor = prevVideos.nextSibling;
+      }
       if (prevFoot && prevFoot.parentNode === body) {
         if (prevFoot !== cursor) body.insertBefore(prevFoot, cursor);
         if (prevFoot.className !== d.cls) prevFoot.className = d.cls;
@@ -1482,6 +1489,8 @@ function patchAssistantChunk(prevNode, chunk, opts) {
       if (otherEl) body.insertBefore(otherEl, cursor);
     }
   }
+  if (!opts.foot?.html && prevVideos && prevVideos.parentNode === body && prevVideos !== body.lastElementChild) body.appendChild(prevVideos);
+  if (!opts.caret) void hydrateAssistantVideos(prevNode);
   return true;
 }
 
@@ -1570,6 +1579,7 @@ function refreshCurrentTurn(options) {
     const nodes = turnNodes(turn, ctx);
     appendToThread(nodes);
     state.lastTurnNodes = nodes;
+    for (const n of nodes) if (n.classList.contains("assistant")) void hydrateAssistantVideos(n);
   }
   el.empty.hidden = state.messages.length > 0 || state.streaming;
   restoreFocus(focus);
@@ -1644,7 +1654,10 @@ function renderThread() {
     const nodes = turnNodes(turns[pos], turnContext(turns[pos], {
       shared, liveBlocks, streaming: Boolean(liveBlocks), processRunning: state.streaming && isLast,
     }));
-    for (const n of nodes) el.messages.appendChild(n);
+    for (const n of nodes) {
+      el.messages.appendChild(n);
+      if (n.classList.contains("assistant")) void hydrateAssistantVideos(n);
+    }
     lastNodes = nodes;
   }
   state.lastTurnNodes = lastNodes;
@@ -3269,9 +3282,188 @@ function deleteSession(file) {
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* inline reply videos                                                 */
+/* ------------------------------------------------------------------ */
+
+const REPLY_VIDEO_LIMIT = 6;
+const REPLY_VIDEO_CANDIDATE_LIMIT = 16;
+const VIDEO_META_CACHE_TTL_MS = 5000;
+const videoMetaCache = new Map();
+const videoMetaInFlight = new Map();
+
+function extractAssistantVideoPaths(msgNode) {
+  const out = [], seen = new Set();
+  const add = (raw) => {
+    const p = String(raw || "").trim();
+    if (!p || seen.has(p) || !isVideoFilePath(p)) return;
+    seen.add(p);
+    out.push(p);
+  };
+  for (const md of msgNode.querySelectorAll(".markdown:not(.is-streaming)")) {
+    for (const a of md.querySelectorAll("a.ws-file[data-ws-file]")) {
+      const p = a.getAttribute("data-ws-file") || "";
+      if (isVideoFilePath(p)) add(p);
+    }
+    for (const code of md.querySelectorAll("code")) {
+      if (code.closest("pre") || code.closest("a")) continue;
+      let t = String(code.textContent || "").trim();
+      if (!t || /[\r\n]/.test(t)) continue;
+      if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) t = t.slice(1, -1).trim();
+      if (!t || /^(?:https?:|mailto:|data:|javascript:|vbscript:|blob:)/i.test(t)) continue;
+      if (/^\/?(?:api|js|icons)(?:\/|$)/i.test(t)) continue;
+      let filePath = t;
+      if (/^file:/i.test(t)) {
+        filePath = resolveMarkdownFileHref(t);
+        if (!filePath) continue;
+      }
+      if (!isVideoFilePath(filePath)) continue;
+      if (!/[\\/]/.test(filePath) && /\s/.test(filePath)) continue;
+      add(filePath);
+    }
+    const walker = document.createTreeWalker(md, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement?.closest("pre, code, a, script, style, .reply-videos")) continue;
+      const text = node.nodeValue || "";
+      if (!text) continue;
+      const re = /[^\s"'`<>()\[\]{}（）【】「」『』《》“”‘’，。；：、！？,]+\.(?:mp4|webm|mov|m4v|ogv)(?![A-Za-z0-9_])/gi;
+      for (let m; (m = re.exec(text));) {
+        const raw = m[0], before = text.slice(0, m.index);
+        if (/^https?:\/\//i.test(raw) || /https?:\/\/\S*$/i.test(before)) continue;
+        if (/(?:^|\/)api(?:\/|$)/i.test(raw)) continue;
+        if (!/[\\/]/.test(raw) && /:/.test(raw)) continue;
+        if (/^file:/i.test(raw)) {
+          const decoded = resolveMarkdownFileHref(raw);
+          if (decoded) add(decoded);
+          continue;
+        }
+        add(raw);
+        if (!/^(?:\/|\.\/|\.\.\/|[A-Za-z]:[\\/])/.test(raw)) {
+          const colon = raw.indexOf(":");
+          if (colon > 0 && !/^[A-Za-z]:$/.test(raw.slice(0, colon + 1))) add(raw.slice(colon + 1));
+          let idx = -1;
+          for (const mark of ["../", "./", "/"]) {
+            const i = raw.indexOf(mark);
+            if (i > 0 && (idx < 0 || i < idx)) idx = i;
+          }
+          if (idx > 0) add(raw.slice(idx));
+        }
+      }
+    }
+  }
+  return out.slice(0, REPLY_VIDEO_CANDIDATE_LIMIT);
+}
+
+function fetchVideoMeta(path) {
+  const key = `${state.workspace || ""}\0${path}`;
+  const now = Date.now();
+  const cached = videoMetaCache.get(key);
+  if (cached && now - cached.at < VIDEO_META_CACHE_TTL_MS) return cached.promise;
+  if (videoMetaInFlight.has(key)) return videoMetaInFlight.get(key);
+  const promise = (async () => {
+    try {
+      const res = await fetch(fileApiUrl(path, "meta"));
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.preview === "video") return { ok: true, meta: data };
+      return { ok: false };
+    } catch {
+      return { ok: false };
+    }
+  })();
+  videoMetaInFlight.set(key, promise);
+  promise.finally(() => { if (videoMetaInFlight.get(key) === promise) videoMetaInFlight.delete(key); });
+  videoMetaCache.set(key, { at: now, promise });
+  if (videoMetaCache.size > 200) videoMetaCache.delete(videoMetaCache.keys().next().value);
+  return promise;
+}
+
+function buildReplyVideoCard(path, meta) {
+  const target = String(meta?.path || path || "");
+  const name = String(meta?.name || basename(target) || target);
+  const sizeText = meta?.size != null ? formatSize(meta.size) : "";
+  return `<div class="reply-video-card" data-video-path="${escapeHtml(target)}">` +
+    `<div class="reply-video-head">` +
+      `<div class="reply-video-title"><span class="reply-video-name" title="${escapeHtml(target)}">${escapeHtml(name)}</span>${sizeText ? `<span class="reply-video-size">${escapeHtml(sizeText)}</span>` : ""}</div>` +
+      `<div class="reply-video-actions">` +
+        `<button type="button" class="reply-video-btn" data-video-expand data-ws-file="${escapeHtml(target)}" title="放大播放">${ICON("expand")}放大</button>` +
+        `<a class="reply-video-btn" href="${escapeHtml(fileApiUrl(target, "download"))}" download="${escapeHtml(name)}">${ICON("download")}下载</a>` +
+      `</div>` +
+    `</div>` +
+    `<div class="reply-video-stage">` +
+      `<button type="button" class="reply-video-poster" data-video-play aria-label="点击加载并播放 ${escapeHtml(name)}">` +
+        `<span class="reply-video-play-circle">${ICON("play")}</span>` +
+        `<span class="reply-video-poster-hint">点击加载并播放</span>` +
+      `</button>` +
+    `</div>` +
+  `</div>`;
+}
+
+function mountInlineVideo(btn) {
+  const card = btn.closest(".reply-video-card");
+  const stage = card?.querySelector(".reply-video-stage");
+  const path = card?.getAttribute("data-video-path") || "";
+  if (!stage || !path) return;
+  stage.innerHTML = `<video class="reply-video-el" controls autoplay playsinline preload="metadata" src="${escapeHtml(fileApiUrl(path, "preview"))}"></video>`;
+  const video = stage.querySelector("video");
+  if (!video) return;
+  video.addEventListener("error", () => {
+    stage.innerHTML = '<p class="reply-video-err">当前浏览器无法直接解码此格式，请点击右上角「下载」用本机播放器观看。</p>';
+  });
+  try { const p = video.play(); if (p?.catch) p.catch(() => {}); } catch { /* ignore */ }
+}
+
+async function hydrateAssistantVideos(msgNode) {
+  if (!msgNode?.classList?.contains("assistant")) return;
+  if (msgNode.querySelector(".markdown.is-streaming")) return;
+  const paths = extractAssistantVideoPaths(msgNode);
+  const sig = paths.join("\0");
+  if (msgNode.__videoSig === sig) return;
+  msgNode.__videoSig = sig;
+  const seq = (msgNode.__videoSeq = (msgNode.__videoSeq || 0) + 1);
+  const getBody = () => directChildByClass(msgNode, "body");
+  if (!paths.length) {
+    const emptyBody = getBody();
+    const emptyBox = emptyBody && directChildByClass(emptyBody, "reply-videos");
+    if (emptyBox) emptyBox.remove();
+    return;
+  }
+  const results = await Promise.all(paths.map((p) => fetchVideoMeta(p)));
+  if (!msgNode.isConnected || msgNode.__videoSeq !== seq) return;
+  const valid = [], seen = new Set();
+  for (const r of results) {
+    if (!r?.ok) continue;
+    const p = r.meta?.path || "";
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    valid.push({ path: p, meta: r.meta });
+  }
+  if (valid.length > REPLY_VIDEO_LIMIT) valid.length = REPLY_VIDEO_LIMIT;
+  const body = getBody();
+  if (!body) return;
+  if (!valid.length) {
+    const emptyBox = directChildByClass(body, "reply-videos");
+    if (emptyBox) emptyBox.remove();
+    return;
+  }
+  const pathsSig = valid.map((v) => v.path).join("\0");
+  let box = directChildByClass(body, "reply-videos");
+  if (box && box.__renderedPaths === pathsSig) return;
+  const wasNear = scrollNearBottom();
+  if (!box) {
+    box = document.createElement("div");
+    box.className = "reply-videos";
+  }
+  box.__renderedPaths = pathsSig;
+  box.innerHTML = valid.map((v) => buildReplyVideoCard(v.path, v.meta)).join("");
+  const foot = directChildByClass(body, "msg-foot");
+  if (foot) body.insertBefore(box, foot);
+  else body.appendChild(box);
+  if (wasNear) scrollBottom(true);
+}
+
 async function openWorkspaceFile(path) {
   if (!path) return;
-  let meta;
+  let meta, modalVideo = null;
   try {
     const res = await fetch(fileApiUrl(path, "meta"));
     meta = await res.json().catch(() => ({}));
@@ -3281,6 +3473,8 @@ async function openWorkspaceFile(path) {
   let body = meta.note && !isWeb ? `<p class="file-preview-note">${escapeHtml(meta.note)}</p>` : "", webText = null;
   if (meta.preview === "image") {
     body += `<img src="${escapeHtml(fileApiUrl(path, "preview"))}" alt="${escapeHtml(meta.name || "")}">`;
+  } else if (meta.preview === "video") {
+    body += `<div class="file-preview-video-wrap"><video class="file-preview-video" controls playsinline preload="metadata" src="${escapeHtml(fileApiUrl(path, "preview"))}"></video></div><p class="file-preview-note file-preview-video-error" hidden>当前浏览器无法解码该视频格式（常见于 ProRes 或部分 HEVC / WebM），请点击下方「下载」用本机播放器观看。</p>`;
   } else if (meta.preview === "text") {
     try {
       const res = await fetch(fileApiUrl(path, "preview")), d = await res.json().catch(() => ({}));
@@ -3302,7 +3496,20 @@ async function openWorkspaceFile(path) {
       { label: "下载", kind: "primary", onClick: () => { const a = document.createElement("a"); a.href = dlHref; a.download = meta.name || ""; document.body.appendChild(a); a.click(); a.remove(); return false; } },
       { label: "关闭" },
     ],
+    onClose: () => {
+      if (!modalVideo) return;
+      try { modalVideo.pause(); modalVideo.removeAttribute("src"); modalVideo.load(); } catch { /* ignore */ }
+      modalVideo = null;
+    },
   });
+  if (meta.preview === "video") {
+    handle.card.classList.add("modal-wide");
+    modalVideo = handle.card.querySelector(".file-preview-video");
+    modalVideo?.addEventListener("error", () => {
+      const err = handle.card.querySelector(".file-preview-video-error");
+      if (err) err.hidden = false;
+    });
+  }
   if (webText !== null) {
     handle.card.classList.add("modal-wide");
     const pageBox = handle.card.querySelector(".file-preview-page"), srcBox = handle.card.querySelector(".file-preview-source");
@@ -3776,8 +3983,17 @@ function bindEvents() {
   el.toBottom.addEventListener("click", () => scrollBottom(true));
 
   el.messages.addEventListener("click", (e) => {
+    const playBtn = e.target.closest?.("[data-video-play]");
+    if (playBtn && el.messages.contains(playBtn)) { e.preventDefault(); mountInlineVideo(playBtn); return; }
     const wsLink = e.target.closest?.("[data-ws-file]");
-    if (wsLink && el.messages.contains(wsLink)) { e.preventDefault(); return openWorkspaceFile(wsLink.getAttribute("data-ws-file")); }
+    if (wsLink && el.messages.contains(wsLink)) {
+      e.preventDefault();
+      if (wsLink.hasAttribute("data-video-expand")) {
+        const video = wsLink.closest(".reply-video-card")?.querySelector("video");
+        if (video) { try { video.pause(); } catch { /* ignore */ } }
+      }
+      return openWorkspaceFile(wsLink.getAttribute("data-ws-file"));
+    }
     const step = e.target.closest?.("[data-branch-leaf]");
     if (step) { const leaf = step.getAttribute("data-branch-leaf"); if (leaf && !step.disabled) { e.preventDefault(); switchBranch(leaf); } return; }
     const img = e.target.closest(".bubble .images img, .tool-images img, .markdown img");
