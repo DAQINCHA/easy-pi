@@ -30,6 +30,7 @@ for (const [k, id] of Object.entries(EL_IDS)) el[k] = $(id);
 const state = {
   key: null, file: null, dormant: false, branchMap: {}, templates: [], templatesCustomized: false,
   workspace: "", needsWorkspace: false, workspaceError: "", platform: "", canNativePick: false,
+  workspaceLocked: false, allowedWorkspaces: [], guestWorkspacesEnabled: false,
   authEnabled: false, authModalOpen: false, piVersion: "",
   sessions: [], sessionsLimit: 80, sessionsHasMore: false,
   messages: [], forkMessages: [], forkBusy: false, pendingEdit: null,
@@ -537,17 +538,34 @@ function recentListHtml(items, { removable = false, attr = "data-recent" } = {})
   }).join("") + "</div>";
 }
 
-function openWorkspaceBrowser(initialPath) {
+function openWorkspaceBrowser(initialPath, options = {}) {
   let currentPath = String(initialPath || state.workspace || "").trim(), includeHidden = false, loadSeq = 0, inputDirty = false, parentPath = null;
+  const customSelect = typeof options.onSelect === "function" ? options.onSelect : null;
+  let selecting = false;
   const modal = openModal({
-    title: "选择工作目录", className: "modal-dir-browser",
+    title: options.title || "选择工作目录", className: "modal-dir-browser",
     body: `<div class="dir-browser"><div class="dir-bar"><input class="field dir-path-input" id="dirPathInput" placeholder="/绝对/路径" autocomplete="off" spellcheck="false"><button class="btn dir-go-btn" type="button" id="dirGoBtn">前往</button></div><div class="dir-nav" id="dirNav"><button class="dir-nav-btn" type="button" id="dirUpBtn" disabled>上级</button><div class="dir-roots" id="dirRoots"></div><label class="dir-hidden-toggle"><input type="checkbox" id="dirShowHidden"><span id="dirHiddenLabel">隐藏目录</span></label></div><div class="dir-error" id="dirError" hidden></div><div class="dir-list" id="dirList" role="list"></div><div class="dir-note" id="dirNote" hidden></div></div>`,
     actions: [
-      { label: "取消" },
-      { label: "选择当前目录", kind: "primary", onClick: (card) => {
+      { label: "取消", onClick: () => {
+        if (typeof options.onCancel === "function") {
+          modal.close();
+          options.onCancel();
+          return false;
+        }
+        return true;
+      } },
+      { label: options.confirmLabel || "选择当前目录", kind: "primary", onClick: (card) => {
         const target = card.querySelector("#dirPathInput").value.trim() || currentPath;
-        if (!target) toast("请先选择或输入目录路径", "error");
-        else switchToWorkspace(target);
+        if (!target) { toast("请先选择或输入目录路径", "error"); return false; }
+        if (!customSelect) { switchToWorkspace(target); return false; }
+        if (selecting) return false;
+        selecting = true;
+        Promise.resolve().then(() => customSelect(target)).then(() => {
+          if (document.body.contains(modal.card)) modal.close();
+          options.onAfterSelect?.();
+        }).catch((e) => {
+          toast("操作失败：" + (e?.message || e), "error");
+        }).finally(() => { selecting = false; });
         return false;
       } },
     ],
@@ -597,6 +615,31 @@ function openWorkspaceBrowser(initialPath) {
 
 function openWorkspacePicker() {
   if (!el.modalLayer.hidden) return;
+  if (state.workspaceLocked) {
+    const allowed = Array.isArray(state.allowedWorkspaces) ? state.allowedWorkspaces : [];
+    const hint = state.workspaceError
+      ? `<div class="ws-menu-hint">启动提示：${escapeHtml(state.workspaceError)}</div>`
+      : '<div class="ws-menu-hint">管理员已限定可用工作目录，请从下面选择一个。</div>';
+    const listHtml = allowed.length
+      ? '<div class="recent-list">' + allowed.map((p) =>
+        `<div class="recent-row"><button class="recent-item" type="button" data-locked-ws="${escapeHtml(p)}"><span class="recent-name">${escapeHtml(basename(p) || p)}</span><span class="recent-path">${escapeHtml(p)}</span></button></div>`
+      ).join("") + "</div>"
+      : '<div class="ws-menu-hint">管理员暂未分配可用目录，添加后点击这里即可刷新</div><div style="margin-top:10px"><button class="btn primary" type="button" id="workspaceRefreshAllowed">刷新目录列表</button></div>';
+    const modal = openModal({
+      title: "选择工作目录",
+      body: hint + listHtml,
+      actions: [{ label: "关闭" }],
+    });
+    modal.card.addEventListener("click", (e) => {
+      const item = e.target.closest("[data-locked-ws]");
+      if (item) { switchToWorkspace(item.getAttribute("data-locked-ws")); return; }
+      if (e.target.closest("#workspaceRefreshAllowed")) {
+        modal.close();
+        void loadAppAfterAuth();
+      }
+    });
+    return;
+  }
   const hint = state.workspaceError
     ? `<div class="ws-menu-hint">启动提示：${escapeHtml(state.workspaceError)}</div>`
     : '<div class="ws-menu-hint">首次使用 Easy-Pi WebUI。选一个目录作为工作区，选择会保存在服务端配置中，以后自动记住。</div>';
@@ -634,7 +677,51 @@ function openWorkspacePicker() {
   input.focus();
 }
 
-function openWorkspaceMenu() {
+async function openWorkspaceMenu() {
+  if (state.workspaceLocked) {
+    let allowed = Array.isArray(state.allowedWorkspaces) ? state.allowedWorkspaces : [];
+    let current = state.workspace || "";
+    try {
+      const data = await api("/api/workspace/allowed");
+      const prevWorkspace = state.workspace || "";
+      if (data.workspace === null || typeof data.workspace === "string") {
+        const nextWorkspace = data.workspace || "";
+        if (prevWorkspace !== nextWorkspace) {
+          state.workspace = nextWorkspace;
+          state.needsWorkspace = !nextWorkspace;
+          current = state.workspace;
+          updateWorkspace();
+          updateWorkspaceGate();
+          void loadAppAfterAuth();
+          return;
+        }
+        state.workspace = nextWorkspace;
+        current = state.workspace;
+        updateWorkspace();
+      }
+      if (Array.isArray(data.workspaces)) {
+        state.allowedWorkspaces = data.workspaces;
+        allowed = data.workspaces;
+      }
+    } catch { /* use current state */ }
+    const others = allowed.filter((p) => p && p !== current);
+    let html = current
+      ? `<div class="ws-menu-head"><div class="ws-menu-name">${escapeHtml(basename(current) || current)}</div><div class="ws-menu-path" title="${escapeHtml(current)}">${escapeHtml(current)}</div></div>`
+      : '<div class="ws-menu-head"><div class="ws-menu-name">暂未分配工作目录</div></div>';
+    if (others.length) {
+      html += '<div class="ws-menu-label">已分配目录</div><div class="recent-list">' + others.map((p) =>
+        `<div class="recent-row"><button class="recent-item" type="button" data-allowed-ws="${escapeHtml(p)}"><span class="recent-name">${escapeHtml(basename(p) || p)}</span><span class="recent-path">${escapeHtml(p)}</span></button></div>`
+      ).join("") + "</div>";
+    }
+    if (!allowed.length) html += '<div class="ws-menu-hint">管理员暂未分配可用目录，添加后点击这里即可刷新</div>';
+    else if (allowed.length === 1) html += '<div class="ws-menu-hint">当前仅分配了这 1 个工作目录</div>';
+    openMenu(el.workspaceChip, [], { html, align: "left", preferUp: true, className: "workspace-menu", matchAnchorWidth: true });
+    el.menuLayer.querySelector(".menu")?.addEventListener("click", (e) => {
+      const target = e.target.closest("[data-allowed-ws]");
+      if (target) switchToWorkspace(target.getAttribute("data-allowed-ws"));
+    });
+    return;
+  }
   const current = state.workspace || "";
   const recent = readRecentWorkspaces().filter((i) => i !== current);
   const btnId = canUseNativeWorkspacePick() ? "workspacePick" : "workspaceBrowse";
@@ -675,7 +762,8 @@ async function switchToWorkspace(path) {
   try {
     const data = await api("/api/workspace", { path });
     if (!state.needsWorkspace && data.workspace === state.workspace) { toast("当前已经是这个目录"); closeMenu(); dismissModal(); return; }
-    rememberWorkspace(data.workspace);
+    if (Array.isArray(data.allowedWorkspaces)) state.allowedWorkspaces = data.allowedWorkspaces;
+    if (!state.workspaceLocked) rememberWorkspace(data.workspace);
     closeMenu(); state.needsWorkspace = false; state.workspaceError = ""; dismissModal();
     await resetToWorkspace(data);
     toast(data.saved ? "已切换到 " + (basename(data.workspace) || data.workspace)
@@ -3768,6 +3856,7 @@ function openSettingsMenu(anchor) {
     { sep: true },
     { labelOnly: true, label: "皮肤", icon: "shirt" },
     ...SKINS.map((s) => ({ label: s.label, active: currentSkin() === s.id, onClick: () => applySkin(s.id) })),
+    ...(state.guestWorkspacesEnabled ? [{ sep: true }, { label: "访客目录", icon: "folder", onClick: () => void openGuestWorkspacesModal() }] : []),
     ...(state.authEnabled ? [{ sep: true }, { label: "退出登录", danger: true, onClick: () => void logoutAuth() }] : []),
   ], { align: "right", className: "settings-menu" });
 }
@@ -3907,6 +3996,58 @@ async function openTemplateManager() {
     if (e.target.closest("[data-tpl-reset]")) {
       if (typeof window.confirm === "function" && !window.confirm("清空所有自定义常用任务，恢复默认的 4 条？")) return;
       submitTemplate({ action: "reset" }, modal);
+    }
+  });
+}
+
+function guestWorkspaceRowsHtml(items) {
+  return (Array.isArray(items) ? items : []).map((item) => {
+    const p = String(item?.path || "");
+    const name = item?.name || basename(p) || p;
+    const bad = item?.valid === false;
+    return `<div class="tpl-row"><div class="tpl-main"><b>${escapeHtml(name)}</b>${bad ? ' <span class="tpl-scope guest-bad" title="' + escapeHtml(item?.error || "") + '">目录不存在</span>' : ""}<p class="guest-ws-path">${escapeHtml(p)}</p></div>` +
+      `<button type="button" class="tpl-op danger" data-guest-remove="${escapeHtml(p)}">移除</button></div>`;
+  }).join("");
+}
+
+async function openGuestWorkspacesModal() {
+  let data;
+  try { data = await api("/api/guest-workspaces"); } catch (e) { return toast("读取访客目录失败：" + e.message, "error"); }
+  const rows = guestWorkspaceRowsHtml(data?.items) || '<p class="tpl-empty">还没有添加访客可用目录。</p>';
+  const modal = openModal({
+    title: "访客可用目录",
+    body: `<div class="tpl-manage"><div class="tpl-list" id="guestWsList">${rows}</div></div>`,
+    actions: [
+      { label: "关闭" },
+      { label: "浏览添加目录", kind: "primary", onClick: () => {
+        modal.close();
+        openWorkspaceBrowser(state.workspace || "", {
+          title: "添加访客目录",
+          confirmLabel: "添加到访客目录",
+          onSelect: async (p) => {
+            const res = await api("/api/guest-workspaces", { action: "add", path: p });
+            toast(res?.alreadyExists ? "该目录已在访客目录中" : "已添加到访客目录");
+          },
+          onAfterSelect: () => void openGuestWorkspacesModal(),
+          onCancel: () => void openGuestWorkspacesModal(),
+        });
+        return false;
+      } },
+    ],
+  });
+  modal.card.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-guest-remove]");
+    if (!btn) return;
+    const path = btn.getAttribute("data-guest-remove");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/guest-workspaces", { action: "remove", path });
+      const list = modal.card.querySelector("#guestWsList");
+      if (list) list.innerHTML = guestWorkspaceRowsHtml(res?.items) || '<p class="tpl-empty">还没有添加访客可用目录。</p>';
+      toast("已移除访客目录");
+    } catch (err) {
+      toast("移除访客目录失败：" + err.message, "error");
+      if (document.body.contains(btn)) btn.disabled = false;
     }
   });
 }
@@ -4342,10 +4483,13 @@ async function loadAppAfterAuth() {
     state.bootFailed = false;
     Object.assign(state, {
       workspace: boot.workspace || "", needsWorkspace: Boolean(boot.needsWorkspace), workspaceError: boot.workspaceError || "",
+      workspaceLocked: Boolean(boot.workspaceLocked),
+      allowedWorkspaces: Array.isArray(boot.allowedWorkspaces) ? boot.allowedWorkspaces : [],
+      guestWorkspacesEnabled: Boolean(boot.guestWorkspacesEnabled),
       platform: boot.platform || "", canNativePick: Boolean(boot.canNativePick), authEnabled: Boolean(boot.authEnabled),
       piVersion: boot.piVersion || "", sessions: applySessionList(boot.sessions || []), sessionsHasMore: Boolean(boot.hasMore),
     });
-    if (state.workspace) rememberWorkspace(state.workspace);
+    if (state.workspace && !state.workspaceLocked) rememberWorkspace(state.workspace);
     updateWorkspace(); updateWorkspaceGate(); renderSessions(); updateHeader(); connectSessionEvents(); loadTemplates();
     if (state.needsWorkspace) { renderThread(); if (state.workspaceError) toast(state.workspaceError, "error"); return openWorkspacePicker(); }
     const wasAlive = readSessionFlag(PWA_ALIVE_KEY) === "1";

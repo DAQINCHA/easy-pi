@@ -13,10 +13,11 @@ import {
   readRawBody, resolveWorkspaceFile, saveUpload, videoMediaType,
 } from "./lib/files.js";
 import {
-  listDirectories, readArchive, readFlags, readPinned, readSettings,
-  resolveWorkspace, saveWorkspaceSetting, writeArchive, writePinned,
+  expandHomePath, listDirectories, readArchive, readFlags, readPinned, readSettings,
+  readWorkspaceAllowlist, resolveWorkspace, saveWorkspaceSetting, writeArchive, writePinned,
+  writeWorkspaceAllowlist,
 } from "./lib/config.js";
-import { createAuth } from "./lib/auth.js";
+import { AUTH_COOKIE_NAME, createAuth } from "./lib/auth.js";
 import { createBridgePool } from "./lib/bridge-pool.js";
 import { createAutoTitle } from "./lib/auto-title.js";
 import { createBranchService } from "./lib/branch-service.js";
@@ -37,7 +38,7 @@ const MIME = {
 const SAFE_WITHOUT_WORKSPACE = new Set([
   "/api/auth/status", "/api/auth/login", "/api/auth/logout", "/api/bootstrap",
   "/api/sessions", "/api/session-events", "/api/workspace", "/api/workspace/pick",
-  "/api/workspace/list", "/api/templates",
+  "/api/workspace/list", "/api/templates", "/api/workspace/allowed", "/api/guest-workspaces",
 ]);
 
 const COMMAND_FIELDS = {
@@ -50,7 +51,10 @@ const COMMAND_FIELDS = {
 const flags = readFlags(process.argv.slice(2));
 const PORT = Number(flags.port || process.env.PORT || process.env.PI_WEBUI_PORT || 30142);
 const HOST = flags.host || process.env.HOST || "127.0.0.1";
-const auth = createAuth({ password: flags.password || process.env.PI_PASSWORD || "", ttlHours: process.env.PI_PASSWORD_TTL_HOURS });
+const auth = createAuth({ password: flags.password || process.env.PI_PASSWORD || "", ttlHours: process.env.PI_PASSWORD_TTL_HOURS, cookieName: process.env.PI_AUTH_COOKIE_NAME || AUTH_COOKIE_NAME });
+const ALLOWED_WORKSPACES_FILE = expandHomePath(process.env.PI_ALLOWED_WORKSPACES_FILE || "");
+const WORKSPACE_LOCKED = Boolean(ALLOWED_WORKSPACES_FILE);
+const GUEST_WORKSPACES_FILE = !WORKSPACE_LOCKED ? expandHomePath(process.env.PI_GUEST_WORKSPACES_FILE || "") : "";
 const log = (...args) => console.log("[easy-pi-webui]", ...args);
 
 let workspace = null;
@@ -149,6 +153,31 @@ const sessionPageFromUrl = (url) => getSessions({
   include: url ? url.searchParams.getAll("include") : [],
 });
 const invalidateSessions = () => { sessionCache.at = 0; };
+
+function syncLockedWorkspace() {
+  if (!WORKSPACE_LOCKED) return [];
+  const allowed = readWorkspaceAllowlist(ALLOWED_WORKSPACES_FILE).validPaths;
+  const isAllowed = (target) => Boolean(target) && allowed.some((item) => samePath(item, target));
+  let next = workspace;
+  if (!isAllowed(next)) {
+    const saved = readSettings().data?.workspace;
+    const savedMatch = saved && allowed.find((item) => samePath(item, saved));
+    if (savedMatch) next = savedMatch;
+    else if (allowed.length > 0) next = allowed[0];
+    else {
+      next = null;
+      startupError = "管理员暂未配置可用工作目录，请联系管理员添加。";
+    }
+  }
+  if (next !== workspace) {
+    workspace = next;
+    invalidateSessions();
+    sessionExtras.clear();
+    pool.clearDormant();
+    if (workspace && startupError) startupError = "";
+  }
+  return allowed;
+}
 
 function json(res, status, payload, extraHeaders) {
   const body = JSON.stringify(payload);
@@ -288,6 +317,7 @@ const pool = createBridgePool({ getWorkspace: () => workspace, getSessions, inva
 const autoTitle = createAutoTitle({ pool, getWorkspace: () => workspace, isShuttingDown: () => pool.isShuttingDown(), invalidateSessions, log });
 pool.setAutoNamer(autoTitle.maybeAutoName);
 const branchService = createBranchService({ pool, getWorkspace: () => workspace, invalidateSessions, log, json });
+if (WORKSPACE_LOCKED) syncLockedWorkspace();
 
 async function handleSessionExport(req, res, url, body) {
   if (req.headers.origin && !isTrustedOrigin(req)) return json(res, 403, { error: "untrusted origin", code: "origin" });
@@ -398,19 +428,30 @@ async function handleApi(req, res, url) {
     return json(res, 200, { ok: true }, { "set-cookie": auth.logoutCookie(req) });
   }
   if (!auth.isAuthenticated(req)) return json(res, 401, { error: "请先输入访问密码", code: "auth_required" });
+  const allowedWorkspaces = WORKSPACE_LOCKED ? syncLockedWorkspace() : [];
   if (!workspace && !SAFE_WITHOUT_WORKSPACE.has(path)) return json(res, 400, { error: "请先选择工作目录" });
 
   if (req.method === "GET") {
+    if (path === "/api/workspace/allowed") {
+      return json(res, 200, { locked: WORKSPACE_LOCKED, workspace, workspaces: WORKSPACE_LOCKED ? allowedWorkspaces : null });
+    }
+    if (path === "/api/guest-workspaces") {
+      if (!GUEST_WORKSPACES_FILE) return json(res, 404, { error: "未启用访客目录管理" });
+      return json(res, 200, readWorkspaceAllowlist(GUEST_WORKSPACES_FILE));
+    }
     if (path === "/api/bootstrap") {
       return json(res, 200, {
         workspace, needsWorkspace: !workspace, workspaceError: startupError || null,
+        workspaceLocked: WORKSPACE_LOCKED, allowedWorkspaces: WORKSPACE_LOCKED ? allowedWorkspaces : null,
+        guestWorkspacesEnabled: Boolean(GUEST_WORKSPACES_FILE),
         sessionsDir: workspace ? sessionsDir(workspace) : null, sessionRoot: sessionRoot(),
-        platform: process.platform, canNativePick: process.platform === "darwin",
+        platform: process.platform, canNativePick: WORKSPACE_LOCKED ? false : process.platform === "darwin",
         authEnabled: auth.enabled, piVersion: workspace ? await piVersionString() : null,
         ...sessionPageFromUrl(url),
       });
     }
     if (path === "/api/workspace/list") {
+      if (WORKSPACE_LOCKED) return json(res, 403, { error: "当前入口仅限使用管理员分配的工作目录", code: "workspace_locked" });
       const h = url.searchParams.get("hidden") || "";
       const listed = listDirectories(url.searchParams.get("path") || "", { fallbackDir: workspace || "", includeHidden: h === "1" || h === "true" });
       return json(res, listed.error ? 400 : 200, listed.error ? { error: listed.error } : listed);
@@ -475,9 +516,38 @@ async function handleApi(req, res, url) {
     if (item) { item.seenAt = Date.now(); item.errored = false; pool.broadcastStatus(); }
     return json(res, 200, { ok: true });
   }
+  if (path === "/api/guest-workspaces") {
+    if (!GUEST_WORKSPACES_FILE) return json(res, 404, { error: "未启用访客目录管理" });
+    const action = String(body?.action || "");
+    if (action === "add") {
+      const checked = resolveWorkspace(body?.path);
+      if (!checked.path) return json(res, 400, { error: checked.error || "目录无法访问" });
+      const current = readWorkspaceAllowlist(GUEST_WORKSPACES_FILE);
+      const paths = current.items.map((item) => item.path);
+      if (paths.some((p) => p === checked.path || samePath(p, checked.path))) {
+        return json(res, 200, { ...readWorkspaceAllowlist(GUEST_WORKSPACES_FILE), alreadyExists: true });
+      }
+      paths.push(checked.path);
+      const saved = writeWorkspaceAllowlist(GUEST_WORKSPACES_FILE, paths);
+      if (!saved.ok) return json(res, 500, { error: saved.error || "保存访客目录失败" });
+      return json(res, 200, { ...readWorkspaceAllowlist(GUEST_WORKSPACES_FILE), added: checked.path });
+    }
+    if (action === "remove") {
+      const target = String(body?.path || "").trim();
+      const current = readWorkspaceAllowlist(GUEST_WORKSPACES_FILE);
+      const paths = current.items.map((item) => item.path).filter((p) => p !== target && !(target && samePath(p, target)));
+      const saved = writeWorkspaceAllowlist(GUEST_WORKSPACES_FILE, paths);
+      if (!saved.ok) return json(res, 500, { error: saved.error || "保存访客目录失败" });
+      return json(res, 200, readWorkspaceAllowlist(GUEST_WORKSPACES_FILE));
+    }
+    return json(res, 400, { error: "不支持的操作" });
+  }
   if (path === "/api/workspace") {
     const checked = resolveWorkspace(body.path);
     if (!checked.path) return json(res, 400, { error: checked.error });
+    if (WORKSPACE_LOCKED && !allowedWorkspaces.some((item) => samePath(item, checked.path))) {
+      return json(res, 403, { error: "该目录不在允许的工作目录列表中", code: "workspace_not_allowed" });
+    }
     const save = saveWorkspaceSetting(checked.path);
     workspace = checked.path;
     startupError = "";
@@ -488,10 +558,12 @@ async function handleApi(req, res, url) {
     if (!save.ok) log("ERROR: 工作区设置保存失败：", save.error);
     return json(res, 200, {
       workspace, needsWorkspace: false, saved: save.ok, saveError: save.ok ? null : save.error,
+      workspaceLocked: WORKSPACE_LOCKED, allowedWorkspaces: WORKSPACE_LOCKED ? allowedWorkspaces : null,
       sessionsDir: sessionsDir(workspace), ...sessionPageFromUrl(url), piVersion: await piVersionString(),
     });
   }
   if (path === "/api/workspace/pick") {
+    if (WORKSPACE_LOCKED) return json(res, 403, { error: "当前入口仅限使用管理员分配的工作目录", code: "workspace_locked" });
     if (process.platform !== "darwin") return json(res, 501, { error: "当前系统暂不支持打开系统目录选择框" });
     try {
       const picked = await new Promise((ok, fail) => execFile(

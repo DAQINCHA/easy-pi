@@ -878,6 +878,8 @@ textarea.field { height: auto; min-height: 110px; padding: 9px 11px; resize: ver
 .tpl-scope-pick label { display: inline-flex; align-items: center; gap: 5px; }
 .tpl-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .tpl-empty { margin: 0; color: var(--text-4); font-size: 12.5px; }
+.tpl-main .guest-ws-path { margin-top: 2px; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; color: var(--text-3); white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip; }
+.tpl-scope.guest-bad { color: var(--red); }
 
 .recent-list, .ws-menu-list { display: flex; flex-direction: column; gap: 2px; }
 .recent-row { position: relative; }
