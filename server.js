@@ -19,6 +19,7 @@ import {
   writeWorkspaceAllowlist,
 } from "./lib/config.js";
 import { AUTH_COOKIE_NAME, createAuth } from "./lib/auth.js";
+import { createGuestAccessManager, createGuestRuntimeAuth } from "./lib/guest-access.js";
 import { createBridgePool } from "./lib/bridge-pool.js";
 import { createAutoTitle } from "./lib/auto-title.js";
 import { createBranchService } from "./lib/branch-service.js";
@@ -40,7 +41,7 @@ const SAFE_WITHOUT_WORKSPACE = new Set([
   "/api/auth/status", "/api/auth/login", "/api/auth/logout", "/api/bootstrap",
   "/api/sessions", "/api/session-events", "/api/workspace", "/api/workspace/pick",
   "/api/workspace/list", "/api/templates", "/api/workspace/allowed", "/api/guest-workspaces",
-  "/api/session-image",
+  "/api/guest-settings", "/api/session-image",
 ]);
 
 const COMMAND_FIELDS = {
@@ -57,6 +58,13 @@ const auth = createAuth({ password: flags.password || process.env.PI_PASSWORD ||
 const ALLOWED_WORKSPACES_FILE = expandHomePath(process.env.PI_ALLOWED_WORKSPACES_FILE || "");
 const WORKSPACE_LOCKED = Boolean(ALLOWED_WORKSPACES_FILE);
 const GUEST_WORKSPACES_FILE = !WORKSPACE_LOCKED ? expandHomePath(process.env.PI_GUEST_WORKSPACES_FILE || "") : "";
+const GUEST_ACCESS_FILE = expandHomePath(process.env.PI_GUEST_ACCESS_FILE || "")
+  || (WORKSPACE_LOCKED ? join(dirname(ALLOWED_WORKSPACES_FILE), "guest-access.json")
+    : GUEST_WORKSPACES_FILE ? join(dirname(GUEST_WORKSPACES_FILE), "guest-access.json") : "");
+const GUEST_PORT = !WORKSPACE_LOCKED ? Number(process.env.PI_GUEST_PORT || 0) : 0;
+const guestAccessManager = !WORKSPACE_LOCKED && GUEST_ACCESS_FILE
+  ? createGuestAccessManager({ file: GUEST_ACCESS_FILE, ownerAuth: auth, guestPort: GUEST_PORT })
+  : null;
 const log = (...args) => console.log("[easy-pi-webui]", ...args);
 
 let workspace = null;
@@ -277,7 +285,7 @@ function serveStatic(req, res) {
   return true;
 }
 
-function openSSE(req, res, clientSet, initChunks) {
+function openSSE(req, res, clientSet, initChunks, isAllowed) {
   res.writeHead(200, {
     "content-type": "text/event-stream; charset=utf-8",
     "cache-control": "no-store, no-transform",
@@ -287,7 +295,10 @@ function openSSE(req, res, clientSet, initChunks) {
   res.write("retry: 2000\n\n");
   for (const chunk of initChunks) res.write(chunk);
   clientSet.add(res);
-  const ping = setInterval(() => { try { res.write(": ping\n\n"); } catch { /* ignore */ } }, 15000);
+  const ping = setInterval(() => {
+    if (isAllowed && !isAllowed()) { try { res.end(); } catch { /* ignore */ } return; }
+    try { res.write(": ping\n\n"); } catch { /* ignore */ }
+  }, 15000);
   ping.unref?.();
   req.on("close", () => { clearInterval(ping); clientSet.delete(res); });
 }
@@ -324,6 +335,33 @@ const autoTitle = createAutoTitle({ pool, getWorkspace: () => workspace, isShutt
 pool.setAutoNamer(autoTitle.maybeAutoName);
 const branchService = createBranchService({ pool, getWorkspace: () => workspace, invalidateSessions, log, json });
 if (WORKSPACE_LOCKED) syncLockedWorkspace();
+
+function disconnectGuestClients() {
+  for (const res of pool.statusClients) try { res.end(); } catch { /* ignore */ }
+  pool.statusClients.clear();
+  for (const [key, b] of [...pool.bridges]) {
+    for (const res of b.clients) try { res.end(); } catch { /* ignore */ }
+    b.clients.clear();
+    pool.bridgeDispose(key);
+  }
+}
+
+const guestRuntimeAuth = WORKSPACE_LOCKED && GUEST_ACCESS_FILE
+  ? createGuestRuntimeAuth({
+    file: GUEST_ACCESS_FILE,
+    fallbackAuth: auth,
+    ttlHours: process.env.PI_PASSWORD_TTL_HOURS,
+    cookieName: process.env.PI_AUTH_COOKIE_NAME || AUTH_COOKIE_NAME,
+    onChange: (mode) => {
+      log("guest access updated:", mode);
+      disconnectGuestClients();
+    },
+    log,
+  })
+  : null;
+
+const isRequestAuthenticated = (req) => (guestRuntimeAuth ? guestRuntimeAuth.isAuthenticated(req) : auth.isAuthenticated(req));
+const isAuthEnabled = () => (guestRuntimeAuth ? guestRuntimeAuth.isEnabled() : auth.enabled);
 
 async function handleSessionExport(req, res, url, body) {
   if (req.headers.origin && !isTrustedOrigin(req)) return json(res, 403, { error: "untrusted origin", code: "origin" });
@@ -413,11 +451,17 @@ async function handleApi(req, res, url) {
   if (pool.isShuttingDown()) return json(res, 503, { error: "服务正在退出" });
 
   if (req.method === "GET" && path === "/api/auth/status") {
+    if (guestRuntimeAuth) return json(res, 200, guestRuntimeAuth.status(req));
     return json(res, 200, { enabled: auth.enabled, authenticated: auth.isAuthenticated(req) });
   }
   if (req.method === "POST" && path === "/api/auth/login") {
     if (rejectUnsafePost(req, res, path)) return;
-    if (!auth.enabled) return json(res, 200, { ok: true, enabled: false });
+    if (!guestRuntimeAuth && !auth.enabled) return json(res, 200, { ok: true, enabled: false });
+    if (guestRuntimeAuth) {
+      const body = await readBody(req, 16 * 1024);
+      const r = await guestRuntimeAuth.login(req, typeof body.password === "string" ? body.password : "");
+      return json(res, r.status, r.body, r.headers);
+    }
     const limit = auth.beginAttempt(req);
     if (limit.blocked) {
       return json(res, 429, { error: `尝试次数过多，请 ${limit.retryAfterSec} 秒后再试`, code: "rate_limited" }, { "retry-after": String(limit.retryAfterSec) });
@@ -431,9 +475,17 @@ async function handleApi(req, res, url) {
   }
   if (req.method === "POST" && path === "/api/auth/logout") {
     if (rejectUnsafePost(req, res, path)) return;
-    return json(res, 200, { ok: true }, { "set-cookie": auth.logoutCookie(req) });
+    const cookie = guestRuntimeAuth ? guestRuntimeAuth.logoutCookie(req) : auth.logoutCookie(req);
+    return json(res, 200, { ok: true }, { "set-cookie": cookie });
   }
-  if (!auth.isAuthenticated(req)) return json(res, 401, { error: "请先输入访问密码", code: "auth_required" });
+  if (!isRequestAuthenticated(req)) {
+    const disabled = Boolean(guestRuntimeAuth?.isDisabled());
+    return json(res, 401, {
+      error: disabled ? "主人尚未启用访客访问" : "请先输入访问密码",
+      code: "auth_required",
+      ...(disabled ? { disabled: true } : {}),
+    });
+  }
   const allowedWorkspaces = WORKSPACE_LOCKED ? syncLockedWorkspace() : [];
   if (!workspace && !SAFE_WITHOUT_WORKSPACE.has(path)) return json(res, 400, { error: "请先选择工作目录" });
 
@@ -458,16 +510,24 @@ async function handleApi(req, res, url) {
     }
     if (path === "/api/guest-workspaces") {
       if (!GUEST_WORKSPACES_FILE) return json(res, 404, { error: "未启用访客目录管理" });
-      return json(res, 200, readWorkspaceAllowlist(GUEST_WORKSPACES_FILE));
+      return json(res, 200, {
+        ...readWorkspaceAllowlist(GUEST_WORKSPACES_FILE),
+        guestAccess: guestAccessManager ? guestAccessManager.status() : null,
+      });
+    }
+    if (path === "/api/guest-settings") {
+      if (!guestAccessManager) return json(res, 404, { error: "未启用访客密码管理" });
+      return json(res, 200, guestAccessManager.status());
     }
     if (path === "/api/bootstrap") {
       return json(res, 200, {
         workspace, needsWorkspace: !workspace, workspaceError: startupError || null,
         workspaceLocked: WORKSPACE_LOCKED, allowedWorkspaces: WORKSPACE_LOCKED ? allowedWorkspaces : null,
         guestWorkspacesEnabled: Boolean(GUEST_WORKSPACES_FILE),
+        guestAccessEnabled: Boolean(guestAccessManager),
         sessionsDir: workspace ? sessionsDir(workspace) : null, sessionRoot: sessionRoot(),
         platform: process.platform, canNativePick: WORKSPACE_LOCKED ? false : process.platform === "darwin",
-        authEnabled: auth.enabled, piVersion: workspace ? await piVersionString() : null,
+        authEnabled: isAuthEnabled(), piVersion: workspace ? await piVersionString() : null,
         ...sessionPageFromUrl(url),
       });
     }
@@ -481,7 +541,7 @@ async function handleApi(req, res, url) {
     if (path === "/api/session/export") return handleSessionExport(req, res, url);
     if (path === "/api/templates") return json(res, 200, listTemplates(workspace));
     if (path === "/api/session-events") {
-      return openSSE(req, res, pool.statusClients, ["event: status\ndata: " + JSON.stringify({ statuses: pool.statusSnapshot() }) + "\n\n"]);
+      return openSSE(req, res, pool.statusClients, ["event: status\ndata: " + JSON.stringify({ statuses: pool.statusSnapshot() }) + "\n\n"], () => isRequestAuthenticated(req));
     }
     if (path === "/api/events") {
       const file = url.searchParams.get("file") || "";
@@ -507,7 +567,7 @@ async function handleApi(req, res, url) {
         }
       }
       chunks.push("event: hello\ndata: " + JSON.stringify({ seq: bridge.seq, missed }) + "\n\n");
-      return openSSE(req, res, bridge.clients, chunks);
+      return openSSE(req, res, bridge.clients, chunks, () => isRequestAuthenticated(req));
     }
     if (path === "/api/file") return handleFileRequest(req, res, url);
     return json(res, 404, { error: "not found" });
@@ -550,8 +610,18 @@ async function handleApi(req, res, url) {
     if (item) { item.seenAt = Date.now(); item.errored = false; pool.broadcastStatus(); }
     return json(res, 200, { ok: true });
   }
+  if (path === "/api/guest-settings") {
+    if (!guestAccessManager) return json(res, 404, { error: "未启用访客密码管理" });
+    try {
+      return json(res, 200, await guestAccessManager.settings(body));
+    } catch (err) {
+      const status = Number.isInteger(err?.statusCode) ? err.statusCode : 500;
+      return json(res, status, { error: err?.message || "更新访客密码失败", ...(err?.code ? { code: err.code } : {}) });
+    }
+  }
   if (path === "/api/guest-workspaces") {
     if (!GUEST_WORKSPACES_FILE) return json(res, 404, { error: "未启用访客目录管理" });
+    const guestAccess = guestAccessManager ? guestAccessManager.status() : null;
     const action = String(body?.action || "");
     if (action === "add") {
       const checked = resolveWorkspace(body?.path);
@@ -559,12 +629,12 @@ async function handleApi(req, res, url) {
       const current = readWorkspaceAllowlist(GUEST_WORKSPACES_FILE);
       const paths = current.items.map((item) => item.path);
       if (paths.some((p) => p === checked.path || samePath(p, checked.path))) {
-        return json(res, 200, { ...readWorkspaceAllowlist(GUEST_WORKSPACES_FILE), alreadyExists: true });
+        return json(res, 200, { ...readWorkspaceAllowlist(GUEST_WORKSPACES_FILE), guestAccess, alreadyExists: true });
       }
       paths.push(checked.path);
       const saved = writeWorkspaceAllowlist(GUEST_WORKSPACES_FILE, paths);
       if (!saved.ok) return json(res, 500, { error: saved.error || "保存访客目录失败" });
-      return json(res, 200, { ...readWorkspaceAllowlist(GUEST_WORKSPACES_FILE), added: checked.path });
+      return json(res, 200, { ...readWorkspaceAllowlist(GUEST_WORKSPACES_FILE), guestAccess, added: checked.path });
     }
     if (action === "remove") {
       const target = String(body?.path || "").trim();
@@ -572,7 +642,7 @@ async function handleApi(req, res, url) {
       const paths = current.items.map((item) => item.path).filter((p) => p !== target && !(target && samePath(p, target)));
       const saved = writeWorkspaceAllowlist(GUEST_WORKSPACES_FILE, paths);
       if (!saved.ok) return json(res, 500, { error: saved.error || "保存访客目录失败" });
-      return json(res, 200, readWorkspaceAllowlist(GUEST_WORKSPACES_FILE));
+      return json(res, 200, { ...readWorkspaceAllowlist(GUEST_WORKSPACES_FILE), guestAccess });
     }
     return json(res, 400, { error: "不支持的操作" });
   }
@@ -744,5 +814,8 @@ server.listen(PORT, HOST, () => {
 
 pool.startSweeper();
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-  process.on(sig, () => pool.shutdown({ signal: sig, server, titleJobs: autoTitle.titleJobs }));
+  process.on(sig, () => {
+    guestRuntimeAuth?.close();
+    pool.shutdown({ signal: sig, server, titleJobs: autoTitle.titleJobs });
+  });
 }

@@ -880,6 +880,18 @@ textarea.field { height: auto; min-height: 110px; padding: 9px 11px; resize: ver
 .tpl-empty { margin: 0; color: var(--text-4); font-size: 12.5px; }
 .tpl-main .guest-ws-path { margin-top: 2px; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; color: var(--text-3); white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip; }
 .tpl-scope.guest-bad { color: var(--red); }
+.guest-access { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.guest-access strong { color: var(--text-1); font-size: 13.5px; }
+.guest-hint { margin: 0 0 10px; color: var(--text-3); font-size: 12.5px; line-height: 1.6; }
+.tpl-manage .guest-hint { margin: 0; }
+.guest-address { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
+.guest-address input.field { flex: 1; min-width: 0; }
+.guest-address .btn { flex: none; }
+.guest-field { display: block; margin-bottom: 12px; font-size: 13px; color: var(--text-2); }
+.guest-field .field { display: block; margin-top: 5px; }
+.guest-field:last-of-type { margin-bottom: 0; }
+.modal.guest-settings .modal-foot { flex-wrap: wrap; }
+.modal.guest-settings .modal-foot .danger { margin-right: auto; }
 
 .recent-list, .ws-menu-list { display: flex; flex-direction: column; gap: 2px; }
 .recent-row { position: relative; }
@@ -1572,6 +1584,7 @@ html[data-skin="cyber"] .workspace:hover .ws-icon, html[data-skin="cyber"] .work
   .composer-right #attachBtn { position: relative; width: 36px; height: 36px; }
   .send { width: 40px; height: 40px; }
   .btn { min-height: 38px; }
+  .guest-access .btn, .guest-address .btn, [data-guest-remove] { min-height: 44px; padding-inline: 10px; }
   .ctx-warn-close { width: 30px; height: 30px; }
   .session-item { min-height: 44px; }
   .menu-item { min-height: 44px; padding: 9px 10px; font-size: 14px; }

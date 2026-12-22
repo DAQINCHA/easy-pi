@@ -161,7 +161,7 @@ async function api(path, body, opts = {}) {
       state.authEnabled = true;
       if (!opts.skipAuthPrompt && !state.authModalOpen) {
         closeEventStreams();
-        openAuthModal({ onAuthenticated: () => { writeSessionFlag(PWA_ALIVE_KEY, "1"); location.reload(); } });
+        openAuthModal({ disabled: Boolean(data?.disabled), onAuthenticated: () => { writeSessionFlag(PWA_ALIVE_KEY, "1"); location.reload(); } });
       }
     }
     const err = new Error(data.error || "HTTP " + response.status);
@@ -2245,7 +2245,7 @@ function scheduleStreamRetry() {
           if (auth) {
             if (auth.enabled && !auth.authenticated) {
               closeEventStreams();
-              openAuthModal({ onAuthenticated: () => { writeSessionFlag(PWA_ALIVE_KEY, "1"); location.reload(); } });
+              openAuthModal({ disabled: Boolean(auth.disabled), onAuthenticated: () => { writeSessionFlag(PWA_ALIVE_KEY, "1"); location.reload(); } });
               return;
             }
             authOk = true;
@@ -3693,13 +3693,16 @@ function closeEventStreams() {
   state.statusRetryCount = 0;
 }
 
-function openAuthModal({ onAuthenticated } = {}) {
+function openAuthModal({ onAuthenticated, disabled = false } = {}) {
   if (state.authModalOpen) return;
   state.authModalOpen = true;
   let submitting = false;
+  const hint = disabled
+    ? "主人尚未启用访客访问，请稍后再试或联系主人重新启用。"
+    : "此服务已启用访问密码保护，请输入密码后继续。";
   const modal = openModal({
     title: "输入访问密码", className: "modal-auth", locked: true,
-    body: '<p class="auth-hint">此服务已启用访问密码保护，请输入密码后继续。</p><input class="field" id="authPasswordInput" type="password" autocomplete="current-password" placeholder="访问密码"><div class="auth-error" id="authError" hidden></div>',
+    body: `<p class="auth-hint">${hint}</p><input class="field" id="authPasswordInput" type="password" autocomplete="current-password" placeholder="访问密码"><div class="auth-error" id="authError" hidden></div>`,
     actions: [{ label: "登录", kind: "primary", onClick: () => { void submit(); return false; } }],
     onClose: () => { state.authModalOpen = false; },
   });
@@ -4030,6 +4033,13 @@ async function openTemplateManager() {
   });
 }
 
+function guestAccessStatusLabel(access) {
+  if (!access) return "";
+  if (access.disabled) return "访客登录未启用";
+  if (!access.configured) return "访客登录已启用（默认密码）";
+  return "访客登录已启用";
+}
+
 function guestWorkspaceRowsHtml(items) {
   return (Array.isArray(items) ? items : []).map((item) => {
     const p = String(item?.path || "");
@@ -4040,13 +4050,165 @@ function guestWorkspaceRowsHtml(items) {
   }).join("");
 }
 
+async function openGuestSettingsModal(back) {
+  let initial;
+  try { initial = await api("/api/guest-settings"); } catch (e) { return toast("读取访客密码设置失败：" + e.message, "error"); }
+
+  function show(access) {
+    const disabled = Boolean(access?.disabled);
+    const configured = Boolean(access?.configured);
+    const port = Number.isInteger(access?.port) && access.port > 0 ? access.port : null;
+    const title = port ? "访客密码与地址" : "访客密码";
+    const statusHtml = disabled
+      ? "<p><strong>未启用</strong> · 当前已暂停所有访客登录，设置新密码后会重新启用访客访问。</p>"
+      : configured
+        ? "<p><strong>已启用</strong> · 访客可以在已分配的目录中读写文件和执行任务，看不到你的会话。</p>"
+        : "<p><strong>使用默认密码</strong> · 当前沿用访客服务的启动密码。设置新密码后会立即生效并使旧登录失效。</p>";
+    const addressHtml = port
+      ? '<div class="guest-address"><input class="field" id="guestAddressInput" readonly aria-label="访客地址" autocomplete="off" spellcheck="false"><button type="button" class="btn" id="guestAddressCopy">复制地址</button></div>'
+      : "";
+    let busy = false;
+    const actions = [];
+    if (!disabled) {
+      actions.push({ label: "撤销访问", kind: "danger", onClick: () => { void disableAccess(); return false; } });
+    }
+    actions.push({ label: "返回", onClick: () => { modal.close(); back?.(); return false; } });
+    actions.push({ label: disabled ? "设置密码并启用" : "更换密码", kind: "primary", onClick: () => { void submit(); return false; } });
+
+    const modal = openModal({
+      title,
+      className: "guest-settings",
+      body: statusHtml + addressHtml +
+        '<p class="guest-hint">访客密码独立于你的登录密码，长期有效，直到你更换密码或撤销访问。更换密码或撤销访问后，已登录的访客需重新验证，访客聊天记录仍会保留。</p>' +
+        `<label class="guest-field">${disabled ? "访客密码" : "新访客密码"}<input type="password" class="field" id="guestPassFirst" placeholder="1 至 128 个字符" autocomplete="new-password"></label>` +
+        '<label class="guest-field">再次输入访客密码<input type="password" class="field" id="guestPassSecond" autocomplete="new-password"></label>' +
+        '<div class="auth-error" id="guestSettingsError" hidden></div>',
+      actions,
+    });
+
+    const first = modal.card.querySelector("#guestPassFirst");
+    const second = modal.card.querySelector("#guestPassSecond");
+    const errBox = modal.card.querySelector("#guestSettingsError");
+    const saveBtn = modal.card.querySelector(".btn.primary");
+    const disableBtn = modal.card.querySelector(".btn.danger");
+    const addressInput = modal.card.querySelector("#guestAddressInput");
+    const copyBtn = modal.card.querySelector("#guestAddressCopy");
+
+    const showErr = (msg) => {
+      if (!errBox) return;
+      errBox.textContent = msg || "";
+      errBox.hidden = !msg;
+    };
+
+    if (addressInput && port) {
+      try {
+        const u = new URL("/", location.origin);
+        u.port = String(port);
+        addressInput.value = u.href;
+      } catch { addressInput.value = ""; }
+      addressInput.addEventListener("click", () => addressInput.select());
+      addressInput.addEventListener("keydown", (e) => { if (e.key === "Enter") e.preventDefault(); });
+      copyBtn?.addEventListener("click", async () => {
+        addressInput.focus();
+        addressInput.select();
+        try {
+          await copyText(addressInput.value);
+          copyBtn.textContent = "已复制";
+        } catch {
+          showErr("浏览器无法复制，请手动复制已选中的地址。");
+        }
+      });
+    }
+
+    async function submit() {
+      if (busy) return;
+      showErr("");
+      const password = first.value;
+      const length = Array.from(password).length;
+      if (!password.trim() || length < 1 || length > 128) {
+        showErr("请设置 1 至 128 个字符的访客密码，不能全为空格。");
+        first.focus();
+        return;
+      }
+      if (password !== second.value) {
+        showErr("两次输入的访客密码不一致，请重新核对。");
+        second.focus();
+        return;
+      }
+      busy = true;
+      const prevLabel = saveBtn.textContent;
+      saveBtn.disabled = true;
+      saveBtn.textContent = "保存中…";
+      if (disableBtn) disableBtn.disabled = true;
+      try {
+        const res = await api("/api/guest-settings", { action: "save", password });
+        first.value = "";
+        second.value = "";
+        if (modal.card.isConnected) show(res);
+        toast(disabled ? "已启用访客入口" : "已更换访客密码");
+      } catch (err) {
+        showErr(err.message || "保存访客密码失败");
+        if (modal.card.isConnected) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = prevLabel;
+          if (disableBtn) disableBtn.disabled = false;
+        }
+      } finally {
+        busy = false;
+      }
+    }
+
+    async function disableAccess() {
+      if (busy) return;
+      if (typeof window.confirm === "function" && !window.confirm("撤销后会中断访客正在进行的任务，保留访客记录和已写入的文件。确认撤销所有访客的访问权限？")) return;
+      showErr("");
+      busy = true;
+      saveBtn.disabled = true;
+      if (disableBtn) disableBtn.disabled = true;
+      first.value = "";
+      second.value = "";
+      try {
+        const res = await api("/api/guest-settings", { action: "disable" });
+        if (modal.card.isConnected) show(res);
+        toast("已撤销访客访问权限");
+      } catch (err) {
+        showErr(err.message || "撤销访客访问失败");
+        if (modal.card.isConnected) {
+          saveBtn.disabled = false;
+          if (disableBtn) disableBtn.disabled = false;
+        }
+      } finally {
+        busy = false;
+      }
+    }
+
+    first.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      if (!second.value) second.focus();
+      else void submit();
+    });
+    second.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      void submit();
+    });
+  }
+
+  show(initial);
+}
+
 async function openGuestWorkspacesModal() {
   let data;
   try { data = await api("/api/guest-workspaces"); } catch (e) { return toast("读取访客目录失败：" + e.message, "error"); }
+  const access = data?.guestAccess || null;
+  const accessHtml = access
+    ? `<div class="guest-access"><strong>${guestAccessStatusLabel(access)}</strong><button type="button" class="btn" id="guestSettingsBtn">${access.port ? "密码与地址" : "访客密码"}</button></div>`
+    : "";
   const rows = guestWorkspaceRowsHtml(data?.items) || '<p class="tpl-empty">还没有添加访客可用目录。</p>';
   const modal = openModal({
     title: "访客可用目录",
-    body: `<div class="tpl-manage"><div class="tpl-list" id="guestWsList">${rows}</div></div>`,
+    body: `<div class="tpl-manage">${accessHtml}<p class="guest-hint">所有访客都能在这些目录中读写文件、执行命令，并查看同一目录的访客对话。请只添加不含私密资料的专用目录。</p><div class="tpl-list" id="guestWsList">${rows}</div></div>`,
     actions: [
       { label: "关闭" },
       { label: "浏览添加目录", kind: "primary", onClick: () => {
@@ -4064,6 +4226,10 @@ async function openGuestWorkspacesModal() {
         return false;
       } },
     ],
+  });
+  modal.card.querySelector("#guestSettingsBtn")?.addEventListener("click", () => {
+    modal.close();
+    void openGuestSettingsModal(() => void openGuestWorkspacesModal());
   });
   modal.card.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-guest-remove]");
@@ -4534,7 +4700,7 @@ async function loadAppAfterAuth() {
   } catch (e) {
     if (e?.status === 401 && e?.data?.code === "auth_required") {
       state.authEnabled = true; closeEventStreams(); syncConnectionHint("等待登录");
-      return openAuthModal({ onAuthenticated: () => void loadAppAfterAuth() });
+      return openAuthModal({ disabled: Boolean(e?.data?.disabled), onAuthenticated: () => void loadAppAfterAuth() });
     }
     state.bootFailed = true;
     dispatchTask({ type: "__connection", status: "down" }); syncConnectionHint("后端未连接"); updateWorking();

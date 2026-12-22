@@ -297,3 +297,126 @@ describe("frontend remote UX helpers and CSS integrity", () => {
     assert.equal(opens, closes, "styles.css braces must stay balanced");
   });
 });
+
+describe("guest password management and cross-process live reload", () => {
+  let sharedDir, allowFile, ownerServer, guestServer;
+  const OWNER_PASS = "owner-secret-11";
+  const INITIAL_GUEST_PASS = "initial-guest-22";
+  const NEW_GUEST_PASS = "rotated-guest-33";
+
+  before(async () => {
+    sharedDir = mkdtempSync(join(tmpdir(), "epw-guest-access-"));
+    allowFile = join(sharedDir, "workspaces.json");
+    writeFileSync(allowFile, JSON.stringify({ version: 1, workspaces: [sharedDir] }) + "\n");
+    ownerServer = await startServer({
+      env: { PI_PASSWORD: OWNER_PASS, PI_GUEST_WORKSPACES_FILE: allowFile, PI_GUEST_PORT: "30143" },
+    });
+    guestServer = await startServer({
+      workspace: sharedDir,
+      env: {
+        PI_PASSWORD: INITIAL_GUEST_PASS,
+        PI_ALLOWED_WORKSPACES_FILE: allowFile,
+        PI_AUTH_COOKIE_NAME: "easy_pi_auth_guest",
+      },
+    });
+  });
+
+  after(async () => {
+    if (guestServer) await guestServer.stop();
+    if (ownerServer) await ownerServer.stop();
+    if (sharedDir) rmSync(sharedDir, { recursive: true, force: true });
+  });
+
+  it("lets owner rotate and revoke guest password while guest process applies changes live", async () => {
+    // Owner logs in
+    const ownerLogin = await fetch(ownerServer.base + "/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: OWNER_PASS }),
+    });
+    assert.equal(ownerLogin.status, 200);
+    const ownerCookie = cookiePair(ownerLogin.headers.get("set-cookie"));
+
+    // Guest initially logs in with startup fallback password
+    const gLogin1 = await fetch(guestServer.base + "/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: INITIAL_GUEST_PASS }),
+    });
+    assert.equal(gLogin1.status, 200);
+    const guestCookie1 = cookiePair(gLogin1.headers.get("set-cookie"));
+    assert.equal((await fetch(guestServer.base + "/api/bootstrap", { headers: { cookie: guestCookie1 } })).status, 200);
+
+    // Guest cannot reach owner guest-settings endpoint
+    assert.equal((await fetch(guestServer.base + "/api/guest-settings", { headers: { cookie: guestCookie1 } })).status, 404);
+
+    // Owner sees initial default status inside guest-workspaces and guest-settings
+    const wsRes = await fetch(ownerServer.base + "/api/guest-workspaces", { headers: { cookie: ownerCookie } });
+    assert.equal(wsRes.status, 200);
+    const wsData = await wsRes.json();
+    assert.equal(wsData.guestAccess?.state, "default");
+    assert.equal(wsData.guestAccess?.port, 30143);
+
+    // Rejects password identical to owner password
+    const samePass = await fetch(ownerServer.base + "/api/guest-settings", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: ownerCookie },
+      body: JSON.stringify({ action: "save", password: OWNER_PASS }),
+    });
+    assert.equal(samePass.status, 400);
+
+    // Owner saves new guest password
+    const saveRes = await fetch(ownerServer.base + "/api/guest-settings", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: ownerCookie },
+      body: JSON.stringify({ action: "save", password: NEW_GUEST_PASS }),
+    });
+    assert.equal(saveRes.status, 200);
+    const saved = await saveRes.json();
+    assert.equal(saved.state, "enabled");
+    assert.equal(saved.configured, true);
+
+    // Stored file must only hold salted hash, never plaintext password
+    const storedRaw = readFileSync(join(sharedDir, "guest-access.json"), "utf8");
+    assert.doesNotMatch(storedRaw, new RegExp(NEW_GUEST_PASS));
+
+    // Guest old cookie and old password immediately stop working
+    assert.equal((await fetch(guestServer.base + "/api/bootstrap", { headers: { cookie: guestCookie1 } })).status, 401);
+    const oldLogin = await fetch(guestServer.base + "/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: INITIAL_GUEST_PASS }),
+    });
+    assert.equal(oldLogin.status, 401);
+
+    // Guest logs in with rotated password
+    const gLogin2 = await fetch(guestServer.base + "/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: NEW_GUEST_PASS }),
+    });
+    assert.equal(gLogin2.status, 200);
+    const guestCookie2 = cookiePair(gLogin2.headers.get("set-cookie"));
+    assert.equal((await fetch(guestServer.base + "/api/bootstrap", { headers: { cookie: guestCookie2 } })).status, 200);
+
+    // Owner revokes guest access
+    const disableRes = await fetch(ownerServer.base + "/api/guest-settings", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: ownerCookie },
+      body: JSON.stringify({ action: "disable" }),
+    });
+    assert.equal(disableRes.status, 200);
+    assert.equal((await disableRes.json()).disabled, true);
+
+    // Guest active cookie rejected with disabled flag, and login blocked with 403
+    const revokedBoot = await fetch(guestServer.base + "/api/bootstrap", { headers: { cookie: guestCookie2 } });
+    assert.equal(revokedBoot.status, 401);
+    assert.equal((await revokedBoot.json()).disabled, true);
+    const blockedLogin = await fetch(guestServer.base + "/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: NEW_GUEST_PASS }),
+    });
+    assert.equal(blockedLogin.status, 403);
+  });
+});
