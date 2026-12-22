@@ -1,5 +1,5 @@
 /* easy-pi-webui Service Worker：外壳 network-first，/api/* 永不拦截不缓存。 */
-const CACHE_NAME = "pi-webui-v47";
+const CACHE_NAME = "pi-webui-v48";
 const SHELL_ASSETS = [
   "/", "/index.html", "/styles.css", "/js/app.js", "/js/markdown.js", "/js/task-status.js",
   "/logo.svg", "/icons/mark.svg", "/icons/icon-192.png", "/icons/icon-512.png",

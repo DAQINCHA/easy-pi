@@ -110,12 +110,17 @@ export function resolveMarkdownFileHref(href) {
   if (!url || url.startsWith("#") || /^(https?:|mailto:|data:|javascript:|vbscript:|blob:)/i.test(url)) return null;
   if (/^\/(api|js|icons)\//.test(url) || SITE_PATHS.has(url)) return null;
   let path = url;
+  if (/^sandbox:/i.test(url)) {
+    path = url.slice(8);
+    try { path = decodeURIComponent(path); } catch { /* ignore */ }
+  }
   if (/^file:/i.test(url)) {
     try {
       path = decodeURIComponent(new URL(url).pathname || "");
       if (/^\/[A-Za-z]:/.test(path)) path = path.slice(1);
     } catch { return null; }
   }
+  if (/^\/(api|js|icons)\//.test(path) || SITE_PATHS.has(path)) return null;
   if (path.startsWith("/") && path.indexOf("/", 1) === -1 && path.includes(".")) return null;
   if (!path.startsWith("/") && !path.startsWith("./") && !path.startsWith("../") && !/^[A-Za-z]:[\\/]/.test(path)) {
     if (!path || /\s/.test(path)) return null;

@@ -3,6 +3,7 @@ import { createReadStream, realpathSync, statSync, unlinkSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { basename, dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { buildEnv } from "./lib/pi-bridge.js";
 import { isSessionFile, listSessionPage, sessionsDir, sessionRoot } from "./lib/sessions.js";
 import { exportSessionFile, searchWorkspaceSessions } from "./lib/history.js";
@@ -10,7 +11,7 @@ import { reservedTreeCommand, samePath } from "./lib/tree-nav.js";
 import {
   FileAccessError, classifyFile, cleanupUnreferencedUploads, ensureVideoPoster, fileHeaders,
   imageMediaType, isTrustedOrigin, parseFilenameHeader, previewPayload,
-  readRawBody, resolveWorkspaceFile, saveUpload, videoMediaType,
+  readRawBody, resolveSessionImage, resolveWorkspaceFile, saveUpload, videoMediaType,
 } from "./lib/files.js";
 import {
   expandHomePath, listDirectories, readArchive, readFlags, readPinned, readSettings,
@@ -39,6 +40,7 @@ const SAFE_WITHOUT_WORKSPACE = new Set([
   "/api/auth/status", "/api/auth/login", "/api/auth/logout", "/api/bootstrap",
   "/api/sessions", "/api/session-events", "/api/workspace", "/api/workspace/pick",
   "/api/workspace/list", "/api/templates", "/api/workspace/allowed", "/api/guest-workspaces",
+  "/api/session-image",
 ]);
 
 const COMMAND_FIELDS = {
@@ -180,11 +182,15 @@ function syncLockedWorkspace() {
 }
 
 function json(res, status, payload, extraHeaders) {
-  const body = JSON.stringify(payload);
+  const raw = Buffer.from(JSON.stringify(payload), "utf8");
+  const acceptEncoding = String(res.req?.headers?.["accept-encoding"] || "");
+  const useGzip = /gzip/i.test(acceptEncoding) && raw.length >= 2048;
+  const body = useGzip ? gzipSync(raw, { level: 6 }) : raw;
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
-    "content-length": Buffer.byteLength(body),
+    "content-length": body.length,
     "cache-control": "no-store",
+    ...(useGzip ? { "content-encoding": "gzip", "vary": "Accept-Encoding" } : {}),
     ...(extraHeaders || {}),
   });
   res.end(body);
@@ -431,6 +437,21 @@ async function handleApi(req, res, url) {
   const allowedWorkspaces = WORKSPACE_LOCKED ? syncLockedWorkspace() : [];
   if (!workspace && !SAFE_WITHOUT_WORKSPACE.has(path)) return json(res, 400, { error: "请先选择工作目录" });
 
+  if ((req.method === "GET" || req.method === "HEAD") && path === "/api/session-image") {
+    const id = url.searchParams.get("id") || "";
+    const variant = url.searchParams.get("variant") === "full" ? "full" : "thumb";
+    const img = await resolveSessionImage(id, variant);
+    if (!img.ok) {
+      res.writeHead(img.status || 404, { "cache-control": "no-store" });
+      res.end();
+      return;
+    }
+    return streamFile(req, res, img.path, {
+      ...fileHeaders({ mode: "preview", filename: img.filename, mediaType: img.mediaType }),
+      "cache-control": "private, max-age=86400, immutable",
+    }, img.size);
+  }
+
   if (req.method === "GET") {
     if (path === "/api/workspace/allowed") {
       return json(res, 200, { locked: WORKSPACE_LOCKED, workspace, workspaces: WORKSPACE_LOCKED ? allowedWorkspaces : null });
@@ -466,13 +487,26 @@ async function handleApi(req, res, url) {
       const file = url.searchParams.get("file") || "";
       const bridge = await pool.ensureBridge(url.searchParams.get("key") || "", { file });
       const since = Number(url.searchParams.get("since") || req.headers["last-event-id"] || 0);
+      let missed = since <= 0;
       const chunks = [];
       if (since > 0) {
-        for (const item of bridge.eventsSince(since)) {
-          chunks.push("id: " + item.seq + "\nevent: pi\ndata: " + JSON.stringify(item.record) + "\n\n");
+        if (since === bridge.seq) {
+          missed = false;
+        } else if (since > bridge.seq) {
+          missed = true;
+        } else {
+          const firstSeq = bridge.events.length ? bridge.events[0].seq : bridge.seq + 1;
+          if (since < firstSeq - 1) {
+            missed = true;
+          } else {
+            missed = false;
+            for (const item of bridge.eventsSince(since)) {
+              chunks.push("id: " + item.seq + "\nevent: pi\ndata: " + JSON.stringify(item.record) + "\n\n");
+            }
+          }
         }
       }
-      chunks.push("event: hello\ndata: " + JSON.stringify({ seq: bridge.seq }) + "\n\n");
+      chunks.push("event: hello\ndata: " + JSON.stringify({ seq: bridge.seq, missed }) + "\n\n");
       return openSSE(req, res, bridge.clients, chunks);
     }
     if (path === "/api/file") return handleFileRequest(req, res, url);

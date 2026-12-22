@@ -956,6 +956,7 @@ const TOOL_IMAGE_LIMIT = 4;
 const TOOL_IMAGE_MAX_CHARS = 8 * 1024 * 1024;
 const TOOL_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"]);
 const TOOL_IMAGE_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const safeSessionImgUrl = (u) => typeof u === "string" && /^\/api\/session-image\?id=[0-9a-f]{24}&variant=(?:thumb|full)$/.test(u) ? u : "";
 const toolImageCache = new WeakMap();
 
 function toolImages(result) {
@@ -966,6 +967,12 @@ function toolImages(result) {
   const images = [];
   for (const b of content) {
     if (!b || b.type !== "image") continue;
+    const thumbUrl = safeSessionImgUrl(b.thumbUrl), url = safeSessionImgUrl(b.url);
+    if (thumbUrl || url) {
+      images.push({ thumbUrl: thumbUrl || url, url: url || thumbUrl, mimeType: typeof b.mimeType === "string" ? b.mimeType : "image/png" });
+      if (images.length >= TOOL_IMAGE_LIMIT) break;
+      continue;
+    }
     const data = typeof b.data === "string" ? b.data : "";
     const mimeType = typeof b.mimeType === "string" ? b.mimeType.trim().toLowerCase() : "";
     if (!TOOL_IMAGE_TYPES.has(mimeType) || !data || data.length > TOOL_IMAGE_MAX_CHARS || !TOOL_IMAGE_BASE64_RE.test(data)) continue;
@@ -977,7 +984,9 @@ function toolImages(result) {
 }
 
 const imagesHtml = (images) => !images?.length ? "" :
-  '<div class="tool-images">' + images.map((i) => `<img src="data:${escapeHtml(i.mimeType)};base64,${escapeHtml(i.data)}" alt="工具返回的图片" loading="lazy" decoding="async">`).join("") + "</div>";
+  '<div class="tool-images">' + images.map((i) => (i.thumbUrl || i.url)
+    ? `<img src="${escapeHtml(i.thumbUrl || i.url)}" data-full-src="${escapeHtml(i.url || i.thumbUrl)}" alt="工具返回的图片" loading="lazy" decoding="async">`
+    : `<img src="data:${escapeHtml(i.mimeType)};base64,${escapeHtml(i.data)}" alt="工具返回的图片" loading="lazy" decoding="async">`).join("") + "</div>";
 
 function collectTurnImages(turn) {
   const callIds = new Set();
@@ -1262,7 +1271,14 @@ function userNode(message, index, ctx = {}) {
   const att = skill ? null : parseAttachmentBlock(text);
   let bubble = '<div class="bubble">';
   if (images.length) {
-    bubble += '<div class="images">' + images.map((i) => `<img src="data:${escapeHtml(i.mimeType || "image/png")};base64,${escapeHtml(i.data || "")}" alt="图片">`).join("") + "</div>";
+    bubble += '<div class="images">' + images.map((i) => {
+      const thumb = safeSessionImgUrl(i.thumbUrl) || safeSessionImgUrl(i.url);
+      if (thumb) {
+        const full = safeSessionImgUrl(i.url) || thumb;
+        return `<img src="${escapeHtml(thumb)}" data-full-src="${escapeHtml(full)}" alt="图片" loading="lazy" decoding="async">`;
+      }
+      return `<img src="data:${escapeHtml(i.mimeType || "image/png")};base64,${escapeHtml(i.data || "")}" alt="图片">`;
+    }).join("") + "</div>";
   }
   if (skill) {
     bubble += `<div class="skill-invoke${skillOpen ? " open" : ""}" data-skill-key="${escapeHtml(skillKey)}" data-skill-name="${escapeHtml(skill.name)}">` +
@@ -2155,13 +2171,16 @@ function connectStream(options = {}) {
   if (!options.keepGrace && state.streamGraceTimer) { clearTimeout(state.streamGraceTimer); state.streamGraceTimer = 0; }
   if (state.streamRetryTimer) { clearTimeout(state.streamRetryTimer); state.streamRetryTimer = 0; }
   state.streamNeedsResume = false;
-  state.lastSeq = 0; let helloed = false;
+  const resumeSince = options.resyncOnHello ? (Number(state.lastSeq) || 0) : 0;
+  if (!options.resyncOnHello) state.lastSeq = 0;
+  let helloed = false;
   state.replaying = true; dispatchTask({ type: "__replay", on: true });
-  const source = new EventSource("/api/events?key=" + encodeURIComponent(state.key) + (state.file ? "&file=" + encodeURIComponent(state.file) : ""));
+  const source = new EventSource("/api/events?key=" + encodeURIComponent(state.key) + (state.file ? "&file=" + encodeURIComponent(state.file) : "") + (resumeSince > 0 ? "&since=" + encodeURIComponent(String(resumeSince)) : ""));
   state.es = source;
   source.addEventListener("hello", (event) => {
     if (state.es !== source) return;
-    state.lastSeq = (parseJson(event.data || "{}") || {}).seq || 0;
+    const helloData = parseJson(event.data || "{}") || {};
+    state.lastSeq = Number(helloData.seq || 0);
     if (state.streamGraceTimer) { clearTimeout(state.streamGraceTimer); state.streamGraceTimer = 0; }
     if (state.streamRetryTimer) { clearTimeout(state.streamRetryTimer); state.streamRetryTimer = 0; }
     state.streamRetryCount = 0;
@@ -2172,7 +2191,7 @@ function connectStream(options = {}) {
     ensureLiveRate(); syncConnectionHint("已连接"); updateWorking();
     const shouldResync = Boolean(options.resyncOnHello) || helloed;
     helloed = true;
-    if (shouldResync) resync();
+    if (shouldResync && helloData.missed !== false) resync();
   });
   source.addEventListener("pi", (event) => {
     if (state.es !== source) return;
@@ -2364,15 +2383,24 @@ async function markSeen(force = false) {
   if (rt) { rt.unread = false; rt.errored = false; renderSessions(); }
 }
 
+let resyncPending = null;
+
 async function resync() {
   if (!state.key) return;
   const expectedKey = state.key, epoch = state.sessionEpoch, seq = nextSessionsSeq();
+  if (resyncPending && resyncPending.key === expectedKey && resyncPending.epoch === epoch) return resyncPending.promise;
   const body = { key: expectedKey };
   if (state.file) body.file = state.file;
-  try {
-    const snap = await api("/api/session/snapshot", body);
-    if (state.key === expectedKey && state.sessionEpoch === epoch) applySnapshot(snap, seq);
-  } catch { /* ignore */ }
+  const pending = { key: expectedKey, epoch, promise: null };
+  resyncPending = pending;
+  pending.promise = (async () => {
+    try {
+      const snap = await api("/api/session/snapshot", body);
+      if (state.key === expectedKey && state.sessionEpoch === epoch) applySnapshot(snap, seq);
+    } catch { /* ignore */ }
+    finally { if (resyncPending === pending) resyncPending = null; }
+  })();
+  return pending.promise;
 }
 
 async function refreshForkMessages() {
@@ -3410,7 +3438,7 @@ function extractAssistantVideoPaths(msgNode) {
       if (!t || /^(?:https?:|mailto:|data:|javascript:|vbscript:|blob:)/i.test(t)) continue;
       if (/^\/?(?:api|js|icons)(?:\/|$)/i.test(t)) continue;
       let filePath = t;
-      if (/^file:/i.test(t)) {
+      if (/^(?:file|sandbox):/i.test(t)) {
         filePath = resolveMarkdownFileHref(t);
         if (!filePath) continue;
       }
@@ -3429,7 +3457,7 @@ function extractAssistantVideoPaths(msgNode) {
         if (/^https?:\/\//i.test(raw) || /https?:\/\/\S*$/i.test(before)) continue;
         if (/(?:^|\/)api(?:\/|$)/i.test(raw)) continue;
         if (!/[\\/]/.test(raw) && /:/.test(raw)) continue;
-        if (/^file:/i.test(raw)) {
+        if (/^(?:file|sandbox):/i.test(raw)) {
           const decoded = resolveMarkdownFileHref(raw);
           if (decoded) add(decoded);
           continue;
@@ -4162,7 +4190,8 @@ function bindEvents() {
     const img = e.target.closest(".bubble .images img, .tool-images img, .markdown img");
     if (img && !img.closest("a")) {
       const alt = (img.getAttribute("alt") || "").trim();
-      openModal({ title: alt || "图片预览", body: `<div class="image-preview"><img src="${escapeHtml(img.src)}" alt="${escapeHtml(alt || "图片预览")}"></div>` }).card.classList.add("modal-image");
+      const fullSrc = safeSessionImgUrl(img.getAttribute("data-full-src")) || img.src;
+      openModal({ title: alt || "图片预览", body: `<div class="image-preview"><img src="${escapeHtml(fullSrc)}" alt="${escapeHtml(alt || "图片预览")}"></div>` }).card.classList.add("modal-image");
       return;
     }
     const procToggle = e.target.closest("[data-proc-toggle]");
