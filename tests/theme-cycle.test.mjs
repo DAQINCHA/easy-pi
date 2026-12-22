@@ -36,26 +36,26 @@ describe("settings menu appearance controls", () => {
     assert.equal(light.localStorage.getItem("piwebui.theme"), "light");
     assert.equal(light.document.documentElement.dataset.mode, "light");
     assert.equal(light.document.documentElement.dataset.theme, "light");
-    assert.equal(light.document.themeMeta.getAttribute("content"), "#ffffff");
+    assert.equal(light.document.themeMeta.getAttribute("content"), "#eef3ee");
 
     const unknown = loadApp();
     unknown.applyTheme("not-a-mode");
     assert.equal(unknown.localStorage.getItem("piwebui.theme"), "dark");
     assert.equal(unknown.document.documentElement.dataset.mode, "dark");
     assert.equal(unknown.document.documentElement.dataset.theme, "dark");
-    assert.equal(unknown.document.themeMeta.getAttribute("content"), "#000000");
+    assert.equal(unknown.document.themeMeta.getAttribute("content"), "#0f1713");
 
     const systemLight = loadApp({ matchMedia: () => false });
     systemLight.applyTheme("system");
     assert.equal(systemLight.localStorage.getItem("piwebui.theme"), "system");
     assert.equal(systemLight.document.documentElement.dataset.mode, "system");
     assert.equal(systemLight.document.documentElement.dataset.theme, "light");
-    assert.equal(systemLight.document.themeMeta.getAttribute("content"), "#ffffff");
+    assert.equal(systemLight.document.themeMeta.getAttribute("content"), "#eef3ee");
 
     const systemDark = loadApp({ matchMedia: (q) => q.includes("dark") });
     systemDark.applyTheme("system");
     assert.equal(systemDark.document.documentElement.dataset.theme, "dark");
-    assert.equal(systemDark.document.themeMeta.getAttribute("content"), "#000000");
+    assert.equal(systemDark.document.themeMeta.getAttribute("content"), "#0f1713");
   });
 
   it("applySkin persists the choice, sets data-skin and syncs theme-color, currentSkin reads the key", () => {
@@ -77,12 +77,12 @@ describe("settings menu appearance controls", () => {
     assert.equal(alias.currentSkin(), "mint");
 
     const fallback = loadApp({ localStorage: { "piwebui.skin": "gone" } });
-    assert.equal(fallback.currentSkin(), "classic");
+    assert.equal(fallback.currentSkin(), "mint");
     fallback.applySkin("gone");
-    assert.equal(fallback.document.documentElement.dataset.skin, "classic");
-    assert.equal(fallback.localStorage.getItem("piwebui.skin"), "classic");
+    assert.equal(fallback.document.documentElement.dataset.skin, "mint");
+    assert.equal(fallback.localStorage.getItem("piwebui.skin"), "mint");
 
-    assert.equal(loadApp().currentSkin(), "classic");
+    assert.equal(loadApp().currentSkin(), "mint");
   });
 
   it("boot applies the saved theme and skin, and the inline boot script reads both keys", () => {

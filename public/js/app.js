@@ -729,7 +729,8 @@ async function openWorkspaceMenu() {
     `<div class="ws-menu-path" title="${escapeHtml(current)}">${escapeHtml(current)}</div></div>` +
     `<button class="picker-btn" type="button" id="${btnId}">${PICKER_LABEL}</button>` +
     `<div class="ws-menu-hint">${state.streaming ? "当前会话会在后台继续，不会中断。" : "旧目录的会话不会丢。"}</div>` +
-    recentListHtml(recent, { removable: true, attr: "data-recent" });
+    recentListHtml(recent, { removable: true, attr: "data-recent" }) +
+    (state.guestWorkspacesEnabled ? '<div class="menu-sep"></div><button class="menu-item" type="button" id="workspaceGuestManage"><span class="mi-ico">' + ICON('folder') + '</span><span class="grow"><span class="mi-label">访客目录</span></span></button>' : "");
   openMenu(el.workspaceChip, [], { html, align: "left", preferUp: true, className: "workspace-menu", matchAnchorWidth: true });
   el.menuLayer.querySelector(".menu")?.addEventListener("click", (e) => {
     const rm = e.target.closest("[data-remove-recent]");
@@ -737,6 +738,7 @@ async function openWorkspaceMenu() {
     const pick = e.target.closest("#workspacePick");
     if (pick) return void pickWorkspace(pick);
     if (e.target.closest("#workspaceBrowse")) { closeMenu(); openWorkspaceBrowser(state.workspace); return; }
+    if (e.target.closest("#workspaceGuestManage")) { closeMenu(); void openGuestWorkspacesModal(); return; }
     const rec = e.target.closest("[data-recent]");
     if (rec) switchToWorkspace(rec.getAttribute("data-recent"));
   });
@@ -3800,14 +3802,15 @@ const SKINS = [
   { id: "mint", label: "薄荷陶瓷", light: "#eef3ee", dark: "#0f1713" },
 ];
 const SKIN_ALIASES = { "mint-clay": "mint" };
-const resolveSkinId = (id) => { const r = SKIN_ALIASES[id] || id; return SKINS.some((s) => s.id === r) ? r : SKINS[0].id; };
+const DEFAULT_SKIN_ID = "mint";
+const resolveSkinId = (id) => { const r = SKIN_ALIASES[id] || id; return SKINS.some((s) => s.id === r) ? r : DEFAULT_SKIN_ID; };
 const currentSkin = () => resolveSkinId(store.get("piwebui.skin"));
 
 function syncThemeColor() {
   const meta = document.querySelector('meta[name="theme-color"]');
   if (!meta) return;
   const theme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
-  const skin = SKINS.find((s) => s.id === resolveSkinId(document.documentElement.dataset.skin || currentSkin())) || SKINS[0];
+  const skin = SKINS.find((s) => s.id === resolveSkinId(document.documentElement.dataset.skin || currentSkin())) || SKINS.find((s) => s.id === DEFAULT_SKIN_ID);
   meta.setAttribute("content", theme === "light" ? skin.light : skin.dark);
 }
 
@@ -3856,7 +3859,6 @@ function openSettingsMenu(anchor) {
     { sep: true },
     { labelOnly: true, label: "皮肤", icon: "shirt" },
     ...SKINS.map((s) => ({ label: s.label, active: currentSkin() === s.id, onClick: () => applySkin(s.id) })),
-    ...(state.guestWorkspacesEnabled ? [{ sep: true }, { label: "访客目录", icon: "folder", onClick: () => void openGuestWorkspacesModal() }] : []),
     ...(state.authEnabled ? [{ sep: true }, { label: "退出登录", danger: true, onClick: () => void logoutAuth() }] : []),
   ], { align: "right", className: "settings-menu" });
 }
@@ -4516,7 +4518,7 @@ async function boot() {
   const theme = store.get("piwebui.theme", "system");
   if (store.get("piwebui.sidebar") === "hidden" && window.innerWidth > 900) el.app.classList.add("sidebar-hidden");
   applyTheme(theme === "light" || theme === "system" ? theme : "dark");
-  applySkin(store.get("piwebui.skin") || SKINS[0].id);
+  applySkin(store.get("piwebui.skin") || DEFAULT_SKIN_ID);
   state.sessionLayout = currentSessionLayout();
   systemTheme.addEventListener("change", () => { if (document.documentElement.dataset.mode === "system") applyTheme("system"); });
   syncNavToggle(); autosize(); updateSendState();

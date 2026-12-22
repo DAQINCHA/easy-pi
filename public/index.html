@@ -7,7 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
-  <meta name="theme-color" content="#000000" />
+  <meta name="theme-color" content="#0f1713" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Easy-Pi WebUI" />
@@ -21,8 +21,8 @@
         cyber: { light: "#f8f9fc", dark: "#090a12" }, "sea-salt": { light: "#e6eef2", dark: "#0e171c" },
         aurora: { light: "#eef4fb", dark: "#07101f" }, mint: { light: "#eef3ee", dark: "#0f1713" }
       };
-      var rawSkin = localStorage.getItem("piwebui.skin") || "classic";
-      var skin = rawSkin === "mint-clay" ? "mint" : (topbarColors[rawSkin] ? rawSkin : "classic");
+      var rawSkin = localStorage.getItem("piwebui.skin") || "mint";
+      var skin = rawSkin === "mint-clay" ? "mint" : (topbarColors[rawSkin] ? rawSkin : "mint");
       document.documentElement.dataset.theme = resolved;
       document.documentElement.dataset.mode = mode;
       document.documentElement.dataset.skin = skin;
