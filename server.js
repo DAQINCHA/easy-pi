@@ -8,7 +8,7 @@ import { isSessionFile, listSessionPage, sessionsDir, sessionRoot } from "./lib/
 import { exportSessionFile, searchWorkspaceSessions } from "./lib/history.js";
 import { reservedTreeCommand, samePath } from "./lib/tree-nav.js";
 import {
-  FileAccessError, classifyFile, cleanupUnreferencedUploads, fileHeaders,
+  FileAccessError, classifyFile, cleanupUnreferencedUploads, ensureVideoPoster, fileHeaders,
   imageMediaType, isTrustedOrigin, parseFilenameHeader, previewPayload,
   readRawBody, resolveWorkspaceFile, saveUpload, videoMediaType,
 } from "./lib/files.js";
@@ -308,14 +308,32 @@ async function handleSessionExport(req, res, url, body) {
 
 async function handleFileRequest(req, res, url) {
   const mode = url.searchParams.get("mode") || "meta";
-  if (!["meta", "preview", "download"].includes(mode)) return json(res, 400, { error: "unsupported mode" });
+  if (!["meta", "preview", "download", "poster"].includes(mode)) return json(res, 400, { error: "unsupported mode" });
   let info;
   try { info = resolveWorkspaceFile(workspace, url.searchParams.get("path") || ""); } catch (e) { return sendFileError(res, e); }
   const classify = classifyFile(info.path);
   const display = info.relativePath || info.path;
   const name = basename(display);
   if (mode === "meta") {
-    return json(res, 200, { name, path: info.path, relativePath: display, size: info.stat.size, preview: classify.preview, note: classify.note, office: classify.office });
+    return json(res, 200, { name, path: info.path, relativePath: display, size: info.stat.size, mtimeMs: Math.trunc(info.stat.mtimeMs), preview: classify.preview, note: classify.note, office: classify.office });
+  }
+  if (mode === "poster") {
+    if (classify.preview !== "video") {
+      res.writeHead(404, { "cache-control": "no-store" });
+      res.end();
+      return;
+    }
+    const poster = await ensureVideoPoster(info.path, info.stat);
+    if (!poster.ok) {
+      res.writeHead(404, { "cache-control": "no-store" });
+      res.end();
+      return;
+    }
+    const headers = {
+      ...fileHeaders({ mode: "preview", filename: name + ".jpg", mediaType: "image/jpeg" }),
+      "cache-control": "private, max-age=300",
+    };
+    return streamFile(req, res, poster.path, headers, poster.size);
   }
   if (mode === "preview") {
     try {

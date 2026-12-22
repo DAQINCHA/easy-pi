@@ -105,6 +105,13 @@ const parseJson = (t) => { try { return JSON.parse(t); } catch { return null; } 
 const isLocalPage = () => ["127.0.0.1", "localhost", "::1", "[::1]"].includes(String((typeof location !== "undefined" && location.hostname) || "").toLowerCase());
 const canUseNativeWorkspacePick = () => Boolean(state.canNativePick) && isLocalPage();
 const fileApiUrl = (p, m) => `/api/file?path=${encodeURIComponent(p)}&mode=${encodeURIComponent(m || "meta")}`;
+const videoPosterUrl = (p, meta) => {
+  const base = fileApiUrl(p, "poster");
+  if (meta?.mtimeMs != null || meta?.size != null) {
+    return `${base}&v=${encodeURIComponent(`${meta.mtimeMs || 0}-${meta.size || 0}`)}`;
+  }
+  return base;
+};
 const shortenPath = (p) => { const v = String(p || ""); return v.length <= 64 ? v : "…" + v.slice(-60); };
 const fmtExact = (v) => (Number(v) || 0).toLocaleString("en-US") + " tok";
 const fmtDuration = (ms) => ms == null ? "" : ms < 1000 ? Math.round(ms) + "ms" : (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + "s";
@@ -3391,8 +3398,11 @@ function buildReplyVideoCard(path, meta) {
     `</div>` +
     `<div class="reply-video-stage">` +
       `<button type="button" class="reply-video-poster" data-video-play aria-label="点击加载并播放 ${escapeHtml(name)}">` +
-        `<span class="reply-video-play-circle">${ICON("play")}</span>` +
-        `<span class="reply-video-poster-hint">点击加载并播放</span>` +
+        `<img class="reply-video-poster-img" src="${escapeHtml(videoPosterUrl(target, meta))}" alt="${escapeHtml(name)}" decoding="async">` +
+        `<span class="reply-video-poster-overlay">` +
+          `<span class="reply-video-play-circle">${ICON("play")}</span>` +
+          `<span class="reply-video-poster-hint">点击加载并播放</span>` +
+        `</span>` +
       `</button>` +
     `</div>` +
   `</div>`;
@@ -3445,7 +3455,7 @@ async function hydrateAssistantVideos(msgNode) {
     if (emptyBox) emptyBox.remove();
     return;
   }
-  const pathsSig = valid.map((v) => v.path).join("\0");
+  const pathsSig = valid.map((v) => `${v.path}\t${v.meta?.mtimeMs || 0}\t${v.meta?.size || 0}`).join("\0");
   let box = directChildByClass(body, "reply-videos");
   if (box && box.__renderedPaths === pathsSig) return;
   const wasNear = scrollNearBottom();
@@ -3455,6 +3465,16 @@ async function hydrateAssistantVideos(msgNode) {
   }
   box.__renderedPaths = pathsSig;
   box.innerHTML = valid.map((v) => buildReplyVideoCard(v.path, v.meta)).join("");
+  for (const img of box.querySelectorAll(".reply-video-poster-img")) {
+    const markLoaded = () => img.closest(".reply-video-poster")?.classList.add("has-poster");
+    const markError = () => img.remove();
+    img.addEventListener("load", markLoaded);
+    img.addEventListener("error", markError);
+    if (img.complete) {
+      if (img.naturalWidth > 0) markLoaded();
+      else markError();
+    }
+  }
   const foot = directChildByClass(body, "msg-foot");
   if (foot) body.insertBefore(box, foot);
   else body.appendChild(box);
@@ -3474,7 +3494,7 @@ async function openWorkspaceFile(path) {
   if (meta.preview === "image") {
     body += `<img src="${escapeHtml(fileApiUrl(path, "preview"))}" alt="${escapeHtml(meta.name || "")}">`;
   } else if (meta.preview === "video") {
-    body += `<div class="file-preview-video-wrap"><video class="file-preview-video" controls playsinline preload="metadata" src="${escapeHtml(fileApiUrl(path, "preview"))}"></video></div><p class="file-preview-note file-preview-video-error" hidden>当前浏览器无法解码该视频格式（常见于 ProRes 或部分 HEVC / WebM），请点击下方「下载」用本机播放器观看。</p>`;
+    body += `<div class="file-preview-video-wrap"><video class="file-preview-video" controls playsinline preload="metadata" poster="${escapeHtml(videoPosterUrl(path, meta))}" src="${escapeHtml(fileApiUrl(path, "preview"))}"></video></div><p class="file-preview-note file-preview-video-error" hidden>当前浏览器无法解码该视频格式（常见于 ProRes 或部分 HEVC / WebM），请点击下方「下载」用本机播放器观看。</p>`;
   } else if (meta.preview === "text") {
     try {
       const res = await fetch(fileApiUrl(path, "preview")), d = await res.json().catch(() => ({}));
