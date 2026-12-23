@@ -113,7 +113,7 @@ describe("settings menu appearance controls", () => {
     assert.doesNotMatch(CSS, /theme-mode-dark|theme-mode-light|theme-mode-system/);
   });
 
-  it("keeps appearance controls in settings and moves notifications to the sidebar bell", () => {
+  it("keeps appearance controls in settings and the notification bell immediately before settings in the top bar", () => {
     const app = loadApp({ localStorage: { "piwebui.theme": "dark", "piwebui.skin": "classic" } });
     app.applyTheme("dark");
     app.applySkin("classic");
@@ -124,7 +124,11 @@ describe("settings menu appearance controls", () => {
     const groups = menu.querySelectorAll(".menu-label").map((n) => n.textContent.trim());
     assert.deepEqual(groups, ["明暗", "皮肤"]);
     assert.doesNotMatch(menu.textContent, /通知|提示音|仅后台时响|总是响/);
-    assert.match(HTML, /class="sidebar-foot"[\s\S]*?id="taskNotifications"[^>]*aria-controls="notificationDialog"[\s\S]*?<\/aside>/);
+    const topbarRight = HTML.match(/<div class="topbar-right">([\s\S]*?)<\/div>/)?.[1] || "";
+    const buttons = topbarRight.match(/<button\b[^>]*>/g) || [];
+    assert.match(buttons.at(-2), /id="taskNotifications"[^>]*aria-controls="notificationDialog"/);
+    assert.match(buttons.at(-1), /id="settingsBtn"/);
+    assert.equal(HTML.match(/id="taskNotifications"/g)?.length, 1);
 
     const items = menu.querySelectorAll(".menu-item");
     const labels = items.map((n) => n.textContent.trim());

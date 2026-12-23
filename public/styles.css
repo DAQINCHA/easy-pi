@@ -980,15 +980,11 @@ textarea.field { height: auto; min-height: 110px; padding: 9px 11px; resize: ver
 .options button:disabled, .options button:disabled:hover, .options button:disabled:focus-visible { background: var(--paper); color: var(--text-disabled); cursor: not-allowed; }
 
 /* 任务通知独立于输入框上方的操作提示。 */
-#taskNotifications {
-  display: grid; place-items: center; width: 34px; height: 34px; flex: none;
-  border-radius: 10px; color: var(--text-3);
-}
 #taskNotifications[data-enabled="true"] .bell-off { display: none; }
-#taskNotifications:is(:hover, :focus-visible), .task-banner button:hover, #notificationDialog button:enabled:hover {
+.task-banner button:hover, #notificationDialog button:enabled:hover {
   background: color-mix(in srgb, var(--text-1) 5%, transparent);
 }
-#taskNotifications:is(:hover, :focus-visible), .task-banner-close:hover { color: var(--text-1); }
+.task-banner-close:hover { color: var(--text-1); }
 #notificationDialog, .task-banner {
   --notice-panel: var(--bg-elev);
   --notice-line: var(--border);
@@ -1757,8 +1753,7 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   .app.sidebar-settling .scrim { pointer-events: auto; will-change: opacity; }
   .app.sidebar-open .thread { overscroll-behavior: contain; touch-action: none; }
 
-  #taskNotifications, .task-banner-close, #notificationDialog button { min-width: 44px; min-height: 44px; }
-  #taskNotifications svg { width: 20px; height: 20px; }
+  .task-banner-close, #notificationDialog button { min-width: 44px; min-height: 44px; }
   #notificationDialog { padding: 12px 14px; }
   #taskBanners {
     top: calc(var(--vv-top, 0px) + var(--mobile-topbar-h) + var(--sat) + 8px);
@@ -1774,7 +1769,8 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
     border: 0; border-bottom: 1px solid var(--topbar-border, var(--border)); border-radius: 0; box-shadow: none;
     background: var(--topbar-bg, var(--bg-chat)); -webkit-backdrop-filter: none; backdrop-filter: none; z-index: 30;
   }
-  .topbar-new-chat { display: grid; }
+  /* Mac 窄窗口里，把新对话排在客户端插入的设备按钮之前。 */
+  .topbar-new-chat { display: grid; order: -1; }
   .topbar-right { gap: 6px; }
   .sidebar-controls { gap: 8px; }
   .sidebar-head .brand-version { max-width: 19%; overflow: hidden; text-overflow: ellipsis; }
