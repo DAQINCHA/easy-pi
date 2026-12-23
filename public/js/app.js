@@ -45,7 +45,7 @@ const state = {
   attachments: [], filter: "",
   search: { results: null, scanned: 0, total: 0, truncated: false, loading: false, error: "" },
   searchSeq: 0, searchTimer: 0, searchAbort: null,
-  sessionLayout: "grouped", pinnedOpen: true, chatsOpen: true, archivedOpen: false,
+  sessionGroups: null, collapsedGroups: new Set(["archived"]),
   menuAnchor: null, es: null, statusEs: null, statusRefreshTimer: 0, runtime: new Map(), lastSeq: 0,
   streamGraceTimer: 0, streamRetryTimer: 0, streamRetryCount: 0, streamNeedsResume: false,
   statusRetryTimer: 0, statusRetryCount: 0, statusNeedsResume: false, lastHiddenAt: 0, bootFailed: false,
@@ -454,40 +454,42 @@ async function runSessionSearch(query, seq) {
   renderSessions();
 }
 
-const groupToggleHtml = (label, count, open, attr) =>
-  `<button class="session-group-label session-group-toggle${open ? " open" : ""}" type="button" ${attr}><span>${escapeHtml(label)}</span><span class="count">${count}</span><span class="chev">${ICON("right")}</span></button>`;
-
 function renderSessions() {
   const query = state.filter.trim();
   if (query) return renderSessionSearch();
   const list = sessionsForSidebar();
-  if (!list.length) {
-    const emptyHtml = '<div class="session-empty">还没有会话<br>发一条消息就会出现在这里</div>';
-    if (emptyHtml !== lastSessionsHtml) { lastSessionsHtml = emptyHtml; el.sessionList.innerHTML = emptyHtml; }
-    return;
-  }
   const now = Date.now();
   const drafts = readDrafts();
-  const pinned = [], active = [], archived = [];
+  const { groups, byFile, error } = state.sessionGroups || { groups: [], byFile: {} };
+  const grouped = new Map(groups.map((g) => [g.id, []]));
+  const pinned = [], ungrouped = [], archived = [];
   for (const s of list) {
+    // 置顶和归档只改变显示位置，取消后仍能回到原组。
     if (s.archived) archived.push(s);
     else if (s.pinned) pinned.push(s);
-    else active.push(s);
+    else (grouped.get(byFile[s.file]) || ungrouped).push(s);
   }
   const parts = [];
-  const pushGroup = (label, arr, open, attr) => {
-    if (!arr.length) return;
-    parts.push(groupToggleHtml(label, arr.length, open, attr));
-    if (open) for (const s of arr) parts.push(sessionItemHtml(s, now, drafts));
+  if (error) parts.push(`<div class="session-empty search-error">${escapeHtml(error)}</div>`);
+  else if (state.sessionGroups) parts.push(`<button class="group-create" type="button" data-create-group>${ICON("folder-plus")}新建分组</button>`);
+  const pushGroup = (id, name, rows, custom = false) => {
+    const open = !state.collapsedGroups.has(id), label = escapeHtml(name), key = escapeHtml(id);
+    parts.push(`<div class="session-group-head"><button class="session-group-toggle${open ? " open" : ""}" type="button" data-toggle-group="${key}" aria-expanded="${open}">` +
+      `<span class="chev">${ICON("right")}</span><span class="group-name" title="${label}">${label}</span><span class="count">${rows.length}</span></button>`);
+    if (custom) parts.push(`<button class="group-actions" type="button" data-group-menu="${key}" title="分组操作" aria-label="管理分组「${label}」">${ICON("dots")}</button>`);
+    parts.push("</div>");
+    if (!open) return;
+    if (!rows.length) return parts.push('<div class="group-empty">点会话的「…」可移至此组</div>');
+    parts.push('<div class="group-items">');
+    for (const s of rows) parts.push(sessionItemHtml(s, now, drafts));
+    parts.push("</div>");
   };
-  if (state.sessionLayout === "grouped") {
-    pushGroup("置顶", pinned, state.pinnedOpen, "data-toggle-pinned");
-    pushGroup("对话", active, state.chatsOpen, "data-toggle-chats");
-  } else {
-    for (const s of pinned) parts.push(sessionItemHtml(s, now, drafts));
-    for (const s of active) parts.push(sessionItemHtml(s, now, drafts));
-  }
-  pushGroup("归档", archived, state.archivedOpen, "data-toggle-archive");
+  if (pinned.length) pushGroup("pinned", "置顶", pinned);
+  for (const g of groups) pushGroup(g.id, g.name, grouped.get(g.id), true);
+  if (ungrouped.length && (pinned.length || groups.length)) parts.push('<div class="group-divider"></div>');
+  for (const s of ungrouped) parts.push(sessionItemHtml(s, now, drafts));
+  if (archived.length) pushGroup("archived", "归档", archived);
+  if (!list.length && !groups.length) parts.push('<div class="session-empty">还没有会话<br>发一条消息就会出现在这里</div>');
   if (state.sessionsHasMore) parts.push('<button class="session-more" type="button" data-load-more><span>加载更早的会话</span></button>');
   const html = parts.join("");
   if (html === lastSessionsHtml) return;
@@ -786,6 +788,7 @@ async function resetToWorkspace(data) {
     sessionName: "", sessionsAppliedSeq: nextSessionsSeq(), stats: {}, streaming: false,
     attachments: [], live: null, turnRate: null, turnStartedAt: 0, turnTokens: 0, turnEstTokens: 0,
     sessions: applySessionList(data.sessions || []), sessionsLimit: 80, sessionsHasMore: Boolean(data.hasMore),
+    sessionGroups: data.sessionGroups, collapsedGroups: new Set(["archived"]),
     task: createTaskState(), turnFiles: new Map(), turnSummary: null, turnSummaryOpen: false, filter: "",
   });
   for (const m of [state.sessionNames, state.toolResults, state.toolLive, state.toolOpen]) m.clear();
@@ -2057,6 +2060,8 @@ function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
   if (Array.isArray(snapshot.sessions) && seq >= state.sessionsAppliedSeq) {
     state.sessionsAppliedSeq = seq;
     state.sessions = workspaceChanged ? applySessionList(snapshot.sessions) : mergeSessionList(snapshot.sessions);
+    state.sessionGroups = snapshot.sessionGroups;
+    if (workspaceChanged) state.collapsedGroups = new Set(["archived"]);
     if (typeof snapshot.hasMore === "boolean" && (!snapshot.limit || snapshot.limit >= state.sessionsLimit)) state.sessionsHasMore = snapshot.hasMore;
   }
   if (state.file) store.setJson("piwebui.last", { file: state.file, id: (state.key || "").replace(/^s:/, "") });
@@ -2627,9 +2632,10 @@ async function refreshSessions() {
   const seq = nextSessionsSeq();
   try {
     const data = await api("/api/sessions", { limit: state.sessionsLimit, include: state.file ? [state.file] : [] });
-    if (seq < state.sessionsAppliedSeq) return;
+    if (seq < state.sessionsAppliedSeq || (data.workspace && data.workspace !== state.workspace)) return;
     state.sessionsAppliedSeq = seq;
     state.sessions = applySessionList(data.sessions || []);
+    state.sessionGroups = data.sessionGroups;
     state.sessionsHasMore = Boolean(data.hasMore);
     if (state.file && !state.sessionNames.has(state.file)) {
       const active = state.sessions.find((s) => s.file === state.file);
@@ -3380,11 +3386,95 @@ function locateSearchHit(hit) {
   requestAnimationFrame(() => { if (!find()) setTimeout(find, 80); });
 }
 
+async function saveSessionGroup(change, modal) {
+  const workspace = state.workspace;
+  const submit = modal?.card.querySelector(".btn.primary, .btn.danger");
+  if (submit) submit.disabled = true;
+  try {
+    const { id } = await api("/api/session-groups", { workspace, ...change });
+    if (workspace !== state.workspace) return;
+    if (modal && el.modalLayer.contains(modal.card)) modal.close();
+    if (change.action !== "rename") state.collapsedGroups.delete(id);
+    await refreshSessions();
+    if (workspace !== state.workspace) return;
+    if (id && (change.action === "create" || change.action === "move")) {
+      el.sessionList.querySelector(`[data-toggle-group="${cssEscapeAttr(id)}"]`)?.scrollIntoView({ block: "nearest" });
+    }
+    if (change.file) {
+      const s = sessionByFile(change.file);
+      const note = s?.archived ? "，取消归档后显示" : s?.pinned ? "，取消置顶后显示" : "";
+      toast(id ? "已移至分组" + note : "已移出分组");
+    } else toast({ create: "已新建分组", rename: "已重命名分组", delete: "已删除分组，会话已保留" }[change.action]);
+  } catch (e) {
+    const error = modal?.card.querySelector(".group-error");
+    if (error && el.modalLayer.contains(modal.card)) error.textContent = e.message;
+    else toast(e.message, "error");
+    if (e.status === 409) void refreshSessions();
+  } finally {
+    if (submit) submit.disabled = false;
+  }
+}
+
+function editSessionGroup(group = null, file) {
+  const modal = openModal({
+    title: group ? "重命名分组" : file ? "新建分组并移入会话" : "新建分组",
+    body: `<input class="field" aria-label="分组名称" placeholder="分组名称" maxlength="40" autocomplete="off" value="${escapeHtml(group?.name || "")}"><div class="group-error" role="alert"></div>`,
+    actions: [{ label: "取消" }, { label: group ? "保存" : "创建", kind: "primary", onClick: () => {
+      const name = input.value.trim();
+      if (!name) { modal.card.querySelector(".group-error").textContent = "请输入分组名称"; input.focus(); return false; }
+      if (name === group?.name) return;
+      void saveSessionGroup(group ? { action: "rename", id: group.id, name } : { action: "create", name, file }, modal);
+      return false;
+    } }],
+  });
+  const input = modal.card.querySelector(".field");
+  input.focus(); input.select();
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); modal.card.querySelector(".btn.primary").click(); }
+  });
+}
+
+function openGroupMenu(anchor, id) {
+  const group = state.sessionGroups?.groups.find((g) => g.id === id);
+  if (!group) return;
+  openMenu(anchor, [
+    { label: "重命名分组", icon: "edit", onClick: () => editSessionGroup(group) },
+    { label: "删除分组", icon: "trash", danger: true, onClick: () => {
+      const modal = openModal({
+        title: "删除分组",
+        body: `<p>删除「${escapeHtml(group.name)}」后，所有会话都会保留。置顶和归档状态不变。</p><div class="group-error" role="alert"></div>`,
+        actions: [{ label: "取消" }, { label: "删除分组", kind: "danger", onClick: () => {
+          void saveSessionGroup({ action: "delete", id }, modal);
+          return false;
+        } }],
+      });
+    } },
+  ], { align: "right" }).querySelector(".menu-item")?.focus();
+}
+
+function openMoveMenu(anchor, file) {
+  const { groups, byFile } = state.sessionGroups;
+  if (!groups.length) return editSessionGroup(null, file);
+  const current = byFile[file];
+  openMenu(anchor, [
+    { label: "移至分组", labelOnly: true },
+    ...groups.map((g) => ({
+      label: g.name, icon: "folder", active: g.id === current,
+      onClick: () => { if (g.id !== current) void saveSessionGroup({ action: "move", id: g.id, file }); },
+    })),
+    { sep: true },
+    { label: "新建分组", icon: "folder-plus", onClick: () => editSessionGroup(null, file) },
+    current && { label: "移出分组", icon: "x", onClick: () => saveSessionGroup({ action: "move", id: null, file }) },
+  ], { align: "left", className: "group-menu" }).querySelector(".menu-item")?.focus();
+}
+
 function openSessionMenu(anchor, file) {
   const s = sessionByFile(file);
   if (!s) return;
+  const groups = state.sessionGroups;
   openMenu(anchor, [
     { label: "重命名", icon: "edit", onClick: () => renameSession(s) },
+    groups && !groups.error && { label: "移至分组", icon: "folder", sub: groups.groups.find((g) => g.id === groups.byFile[file])?.name, onClick: () => openMoveMenu(anchor, file) },
     { label: "复制会话 ID", icon: "copy", onClick: () => copySessionId("s:" + s.id) },
     { sep: true },
     { label: "导出为 Markdown", icon: "file", onClick: () => exportSession(file, "md") },
@@ -3873,17 +3963,9 @@ function applySkin(id) {
   syncThemeColor();
 }
 
-const SESSION_LAYOUT_KEY = "piwebui.sessionLayout";
-const currentSessionLayout = () => (store.get(SESSION_LAYOUT_KEY) === "flat" ? "flat" : "grouped");
-function applySessionLayout(layout) {
-  state.sessionLayout = layout === "grouped" ? "grouped" : "flat";
-  store.set(SESSION_LAYOUT_KEY, state.sessionLayout);
-  renderSessions();
-}
-
 function openSettingsMenu(anchor) {
   if (!el.menuLayer.hidden && state.menuAnchor === anchor) return closeMenu();
-  const mode = themePreference(document.documentElement.dataset.mode), notifyOn = notifyEnabled(), sound = currentSoundMode(), layout = currentSessionLayout();
+  const mode = themePreference(document.documentElement.dataset.mode), notifyOn = notifyEnabled(), sound = currentSoundMode();
   openMenu(anchor, [
     { labelOnly: true, label: "通知", icon: notifyOn ? "bell" : "bell-off" },
     { label: "开", active: notifyOn, onClick: () => void setNotifyPref(true) },
@@ -3893,10 +3975,6 @@ function openSettingsMenu(anchor) {
     { label: "关", active: sound === "off", onClick: () => setSoundMode("off") },
     { label: "仅后台时响", active: sound === "background", onClick: () => setSoundMode("background") },
     { label: "总是响", active: sound === "always", onClick: () => setSoundMode("always") },
-    { sep: true },
-    { labelOnly: true, label: "对话", icon: "bubble" },
-    { label: "分组", active: layout === "grouped", onClick: () => applySessionLayout("grouped") },
-    { label: "平铺", active: layout === "flat", onClick: () => applySessionLayout("flat") },
     { sep: true },
     { labelOnly: true, label: "明暗", icon: mode === "light" ? "sun" : mode === "dark" ? "moon" : "monitor" },
     ...["light", "dark", "system"].map((m) => ({ label: THEME_LABELS[m], active: mode === m, onClick: () => applyTheme(m) })),
@@ -4282,8 +4360,16 @@ function bindEvents() {
       loadMore.disabled = true; state.sessionsLimit = Math.min(1000, state.sessionsLimit + 80);
       return void refreshSessions().finally(() => { if (document.body.contains(loadMore)) loadMore.disabled = false; });
     }
-    for (const [attr, prop] of [["[data-toggle-pinned]", "pinnedOpen"], ["[data-toggle-chats]", "chatsOpen"], ["[data-toggle-archive]", "archivedOpen"]]) {
-      if (e.target.closest(attr)) { state[prop] = !state[prop]; return renderSessions(); }
+    if (e.target.closest("[data-create-group]")) return editSessionGroup();
+    const groupMenu = e.target.closest("[data-group-menu]");
+    if (groupMenu) return openGroupMenu(groupMenu, groupMenu.getAttribute("data-group-menu"));
+    const toggle = e.target.closest("[data-toggle-group]");
+    if (toggle) {
+      const id = toggle.getAttribute("data-toggle-group");
+      if (!state.collapsedGroups.delete(id)) state.collapsedGroups.add(id);
+      renderSessions();
+      el.sessionList.querySelector(`[data-toggle-group="${cssEscapeAttr(id)}"]`)?.focus({ preventScroll: true });
+      return;
     }
     const pin = e.target.closest("[data-pin-file]");
     if (pin) { e.stopPropagation(); const f = pin.getAttribute("data-pin-file"), s = state.sessions.find((i) => i.file === f); return void setSessionFlag("/api/pin", { file: f, pinned: !s?.pinned }, s?.pinned ? "已取消置顶" : "已置顶"); }
@@ -4701,6 +4787,7 @@ async function loadAppAfterAuth() {
       guestWorkspacesEnabled: Boolean(boot.guestWorkspacesEnabled),
       canNativePick: Boolean(boot.canNativePick), authEnabled: Boolean(boot.authEnabled),
       piVersion: boot.piVersion || "", sessions: applySessionList(boot.sessions || []), sessionsHasMore: Boolean(boot.hasMore),
+      sessionGroups: boot.sessionGroups,
     });
     if (state.workspace && !state.workspaceLocked) rememberWorkspace(state.workspace);
     updateWorkspace(); updateWorkspaceGate(); renderSessions(); updateHeader(); connectSessionEvents(); loadTemplates();
@@ -4730,7 +4817,6 @@ async function boot() {
   if (store.get("piwebui.sidebar") === "hidden" && window.innerWidth > 900) el.app.classList.add("sidebar-hidden");
   applyTheme(theme === "light" || theme === "system" ? theme : "dark");
   applySkin(store.get("piwebui.skin") || DEFAULT_SKIN_ID);
-  state.sessionLayout = currentSessionLayout();
   systemTheme.addEventListener("change", () => { if (document.documentElement.dataset.mode === "system") applyTheme("system"); });
   syncNavToggle(); autosize(); updateSendState();
   bindAutoHideScrollbar(el.sessionList, ["scroll"], false);

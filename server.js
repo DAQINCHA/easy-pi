@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { buildEnv } from "./lib/pi-bridge.js";
 import { isSessionFile, listSessionPage, sessionsDir, sessionRoot } from "./lib/sessions.js";
+import { readSessionGroups, updateSessionGroups } from "./lib/session-groups.js";
 import { exportSessionFile, searchWorkspaceSessions } from "./lib/history.js";
 import { reservedTreeCommand, samePath } from "./lib/tree-nav.js";
 import {
@@ -151,7 +152,9 @@ function getSessions({ limit = SESSION_PAGE_SIZE, include = [] } = {}) {
   if (sessionCache.page && now - sessionCache.at < 2500 && sessionCache.signature === signature) return sessionCache.page;
   const archive = readArchive();
   const pinned = readPinned();
-  const page = listSessionPage(workspace, { limit, include: [...sessionExtras] });
+  const sessionGroups = readSessionGroups(workspace);
+  const page = listSessionPage(workspace, { limit, include: [...sessionExtras, ...Object.keys(sessionGroups.byFile)] });
+  page.sessionGroups = sessionGroups;
   page.limit = limit;
   page.sessions = page.sessions.map((s) => ({ ...s, archived: Boolean(archive[s.file]), pinned: Boolean(pinned[s.file]) }));
   sessionCache = { at: now, page, signature };
@@ -569,7 +572,8 @@ async function handleApi(req, res, url) {
   const body = await readBody(req);
 
   if (path === "/api/sessions") {
-    return json(res, 200, getSessions({ limit: sessionPageLimit(body?.limit), include: Array.isArray(body?.include) ? body.include : [] }));
+    const page = getSessions({ limit: sessionPageLimit(body?.limit), include: Array.isArray(body?.include) ? body.include : [] });
+    return json(res, 200, { workspace, ...page });
   }
   if (path === "/api/uploads/cleanup") {
     const r = runUploadCleanup("manual");
@@ -667,10 +671,19 @@ async function handleApi(req, res, url) {
   }
   if (path === "/api/archive") return toggleSessionFlag(res, body.file, body.archived, true);
   if (path === "/api/pin") return toggleSessionFlag(res, body.file, body.pinned, false);
+  if (path === "/api/session-groups") {
+    if (body?.workspace !== workspace) return json(res, 409, { error: "工作区已切换，请刷新页面后再操作" });
+    try {
+      const result = updateSessionGroups(workspace, body);
+      invalidateSessions();
+      pool.broadcastStatus();
+      return json(res, 200, result);
+    } catch (e) { return json(res, e.status || 500, { error: e.status ? e.message : "分组保存失败" }); }
+  }
 
   if (path === "/api/session/delete") {
     if (!isSessionFile(body.file, workspace)) return json(res, 400, { error: "invalid session file" });
-    const target = resolve(body.file);
+    const target = resolve(body.file), targetWorkspace = workspace;
     for (const [rd, wr] of [[readArchive, writeArchive], [readPinned, writePinned]]) {
       const m = rd();
       if (m[target]) { delete m[target]; wr(m); }
@@ -681,6 +694,8 @@ async function handleApi(req, res, url) {
     for (const k of doomed) { pool.sessionRuntime.delete(k.replace(/^s:/, "")); pool.bridgeDispose(k, { rememberDormant: false }); }
     if (doomed.length) { pool.broadcastStatus(); await new Promise((r) => setTimeout(r, 300)); }
     try { unlinkSync(target); } catch (e) { if (e.code !== "ENOENT") return json(res, 500, { error: "删除失败：" + e.message }); }
+    try { updateSessionGroups(targetWorkspace, { action: "move", id: null, file: target }); }
+    catch { log("清理已删除会话的分组记录失败"); }
     invalidateSessions();
     log("deleted session", target);
     scheduleUploadCleanup("session delete");

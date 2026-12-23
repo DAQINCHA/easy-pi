@@ -217,7 +217,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   .session-scroll { scrollbar-width: thin; scrollbar-color: var(--session-scroll-thumb) transparent; }
 }
 
-.session-group-label { padding: 14px 10px 6px; font-size: 11px; font-weight: 550; letter-spacing: .03em; color: var(--text-4); }
 .session-wrap { position: relative; }
 .session-item {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
@@ -304,16 +303,27 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   background: color-mix(in srgb, var(--bg-hover) 78%, var(--accent-fg));
 }
 
-.session-group-label.session-group-toggle {
-  display: flex; align-items: center; gap: 6px; width: 100%; text-align: left;
-  border-radius: var(--radius); padding: 8px 10px; margin-top: 6px;
+.group-create, .session-group-toggle, .group-actions {
+  display: flex; align-items: center; gap: 6px; min-height: 32px;
+  padding: 6px 10px; border-radius: var(--radius); color: var(--text-3);
 }
-.session-group-label.session-group-toggle:hover { background: var(--bg-hover); color: var(--accent-fg); }
+.group-create { width: 100%; gap: 8px; font-size: 13px; font-weight: 500; }
+.group-create svg, .group-actions svg { width: 16px; height: 16px; }
+.session-group-head { display: flex; align-items: stretch; gap: 2px; margin-top: 5px; }
+.session-group-toggle { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; }
+.group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-actions { justify-content: center; width: 32px; padding: 0; color: var(--text-4); }
+.group-create:hover, .session-group-toggle:hover, .group-actions:hover { background: var(--bg-hover); color: var(--accent-fg); }
+.group-create:focus-visible, .session-group-toggle:focus-visible, .group-actions:focus-visible { outline-offset: -2px; }
 .session-group-toggle .count { color: var(--text-4); font-size: 10.5px; }
 .session-group-toggle:hover .count { color: var(--accent-fg); }
-.session-group-toggle .chev { margin-left: auto; display: grid; place-items: center; transition: transform .2s var(--ease); }
+.session-group-toggle .chev { display: grid; place-items: center; }
 .session-group-toggle .chev svg { width: 12px; height: 12px; }
 .session-group-toggle.open .chev { transform: rotate(90deg); }
+.group-items { padding-left: 18px; }
+.group-empty { padding: 2px 10px 8px 28px; font-size: 12px; line-height: 1.5; color: var(--text-4); }
+.group-divider { margin: 8px 10px; height: 1px; background: color-mix(in srgb, var(--text-3) 24%, transparent); }
+.group-menu .mi-label { overflow-wrap: anywhere; }
 
 .session-more {
   display: block; width: 100%; text-align: center; padding: 9px 10px; margin-top: 4px;
@@ -969,7 +979,7 @@ textarea.field { height: auto; min-height: 110px; padding: 9px 11px; resize: ver
 
 .modal.modal-auth { width: min(380px, 100%); }
 .auth-hint { margin: 0 0 12px; font-size: 13px; color: var(--text-2); }
-.auth-error { margin-top: 8px; font-size: 12.5px; color: var(--red); }
+.auth-error, .group-error:not(:empty) { margin-top: 8px; font-size: 12.5px; color: var(--red); }
 .options { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
 .options button { display: block; width: 100%; padding: 9px 11px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg-elev-2); text-align: left; color: var(--text-1); font-size: 13px; }
 .options button:hover, .options button:focus-visible, .options button.active:hover, .options button.active:focus-visible { background: var(--bg-hover); color: var(--accent-fg); }
@@ -1723,6 +1733,8 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   .guest-access .btn, .guest-address .btn, [data-guest-remove] { min-height: 44px; padding-inline: 10px; }
   .ctx-warn-close { width: 30px; height: 30px; }
   .session-item { min-height: 44px; }
+  .group-create, .session-group-toggle, .group-actions { min-height: 44px; font-size: 14px; }
+  .group-actions { width: 44px; }
   .menu-item { min-height: 44px; padding: 9px 10px; font-size: 14px; }
   .modal-layer { padding: calc(16px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left)); }
   .modal { max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 32px); }
