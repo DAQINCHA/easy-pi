@@ -17,7 +17,7 @@ const EL_IDS = {
   pendingEditBar: "pendingEditBar", pendingEditText: "pendingEditText", pendingEditCancel: "pendingEditCancel",
   attachBtn: "attachBtn", fileInput: "fileInput", sendBtn: "sendBtn",
   modelChip: "modelChip", modelChipIcon: "modelChipIcon", modelChipText: "modelChipText",
-  thinkChip: "thinkChip", thinkChipText: "thinkChipText",
+  modelChipLevel: "modelChipLevel",
   ctxChip: "ctxChip", ctxArc: "ctxArc", ctxText: "ctxText",
   queuePill: "queuePill", queueCount: "queueCount", queueRail: "queueRail", queueList: "queueList",
   ctxWarnBar: "ctxWarnBar", ctxWarnPercent: "ctxWarnPercent", ctxWarnCompact: "ctxWarnCompact", ctxWarnDismiss: "ctxWarnDismiss",
@@ -808,13 +808,18 @@ function updateHeader() {
   document.title = title + " · Easy-Pi WebUI";
 }
 
+const THINKING_LABELS = { off: "关闭", none: "无", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大", ultra: "超高" };
+const thinkingLabel = (level) => THINKING_LABELS[level] || level;
+
 function updateChips() {
   const modelName = state.model ? state.model.name || state.model.id : "模型";
+  const level = state.model?.reasoning ? thinkingLabel(state.thinkingLevel || "off") : "";
   el.modelChipIcon.innerHTML = modelIconHtml(modelIcon(state.model)) || ICON("spark");
   el.modelChipText.textContent = modelName;
-  el.modelChip.title = state.model ? modelName + " · 点击切换模型" : "选择模型";
-  el.thinkChipText.textContent = "思考 " + (state.thinkingLevel || "off");
-  el.thinkChip.hidden = !state.model || !state.model.reasoning;
+  el.modelChipLevel.textContent = level;
+  el.modelChipLevel.hidden = !level;
+  el.modelChip.title = level ? `${modelName}，思考强度${level}` : state.model ? modelName : "选择模型";
+  el.modelChip.setAttribute("aria-label", el.modelChip.title);
   updateHeader();
 }
 
@@ -3201,31 +3206,39 @@ function openMenu(anchor, items, options = {}) {
   el.menuLayer.hidden = false;
   const menu = document.createElement("div");
   menu.className = "menu" + (options.className ? " " + options.className : "");
-  if (options.html) {
-    menu.innerHTML = options.html;
-  } else {
+  if (options.html) menu.innerHTML = options.html;
+  if (items.length) {
+    const list = menu.querySelector(".menu-list") || menu;
     for (const item of items) {
       if (!item) continue;
-      if (item.sep) { const d = document.createElement("div"); d.className = "menu-sep"; menu.appendChild(d); continue; }
+      if (item.sep) { const d = document.createElement("div"); d.className = "menu-sep"; list.appendChild(d); continue; }
       if (item.labelOnly) {
         const d = document.createElement("div"); d.className = "menu-label";
         if (item.icon) d.innerHTML = `<span class="mi-ico">${ICON(item.icon)}</span><span class="menu-label-text">${escapeHtml(item.label)}</span>`;
         else d.textContent = item.label;
-        menu.appendChild(d); continue;
+        list.appendChild(d); continue;
       }
       if (item.info) {
         const d = document.createElement("div"); d.className = "menu-info";
         d.innerHTML = `<span>${escapeHtml(item.info[0])}</span><b>${escapeHtml(item.info[1])}</b>`;
-        menu.appendChild(d); continue;
+        list.appendChild(d); continue;
       }
       const btn = document.createElement("button");
       btn.type = "button"; btn.className = "menu-item" + (item.active ? " active" : "") + (item.danger ? " danger" : "");
+      if (options.radio) {
+        btn.setAttribute("role", "menuitemradio");
+        btn.setAttribute("aria-checked", String(Boolean(item.active)));
+      }
       btn.innerHTML = (item.img ? `<span class="mi-ico">${modelIconHtml(item.img)}</span>` : item.icon ? `<span class="mi-ico">${ICON(item.icon)}</span>` : "") +
         `<span class="grow"><span class="mi-label">${escapeHtml(item.label)}</span>${item.sub ? `<span class="sub">${escapeHtml(item.sub)}</span>` : ""}</span>` +
         (item.badge ? `<span class="badge">${escapeHtml(item.badge)}</span>` : "") +
         (item.active ? `<span class="check">${ICON("check")}</span>` : "");
-      btn.addEventListener("click", () => { closeMenu(); item.onClick?.(); });
-      menu.appendChild(btn);
+      btn.addEventListener("click", () => {
+        closeMenu();
+        if (options.radio) anchor.focus();
+        item.onClick?.();
+      });
+      list.appendChild(btn);
     }
   }
   el.menuLayer.appendChild(menu);
@@ -3246,45 +3259,94 @@ function openMenu(anchor, items, options = {}) {
   menu.style.left = Math.round(clamp(options.align === "right" ? rect.right - w : rect.left, vpL + sL + 8, Math.max(vpL + sL + 8, vpL + vpW - w - sR - 8))) + "px";
   menu.style.top = Math.round(clamp(preferUp ? rect.top - h - 6 : rect.bottom + 6, minT, Math.max(minT, maxB - h))) + "px";
   el.menuLayer.onclick = (e) => { if (e.target === el.menuLayer) closeMenu(); };
+  return menu;
 }
 
-async function openModelMenu(anchor) {
-  if (state.dormant && !state.models?.length) {
-    openMenu(anchor, [{ label: "选择模型", labelOnly: true }, { label: "正在读取可用模型…", labelOnly: true }], { align: "left", preferUp: true });
-    if (!(await ensureLiveSession()) || el.menuLayer.hidden || state.menuAnchor !== anchor) return;
+async function openModelMenu(anchor, thinking = false) {
+  const options = { align: "left", preferUp: true, className: "model-menu", radio: true };
+  // 休眠会话的档位可能来自其他模型，进入二级菜单时再向当前会话确认。
+  if (state.dormant && (thinking || !state.models?.length)) {
+    const loading = openMenu(anchor, [{ label: thinking ? "正在读取思考强度…" : "正在读取可用模型…", labelOnly: true }], options);
+    const ready = await ensureLiveSession();
+    if (!el.menuLayer.contains(loading)) return;
+    if (!ready) return closeMenu();
   }
-  const models = state.models || [];
-  const items = [{ label: "选择模型", labelOnly: true }, ...models.map((m) => ({
-    label: m.name || m.id, img: modelIcon(m),
+  const canThink = state.model?.reasoning;
+  const showLevels = thinking && canThink;
+  const title = showLevels ? "思考强度" : "选择模型";
+  const header = showLevels
+    ? `<button type="button" class="menu-item model-menu-back" role="menuitem" aria-label="返回模型列表"><span class="mi-ico">${ICON("right")}</span>思考强度</button>`
+    : `<div class="menu-label">${title}</div>`;
+  const footer = !showLevels && canThink
+    ? `<div class="menu-sep"></div><button type="button" class="menu-item model-menu-next" role="menuitem">
+        <span class="grow">思考强度</span><span class="sub">${escapeHtml(thinkingLabel(state.thinkingLevel || "off"))}</span>
+        <span class="mi-ico">${ICON("right")}</span></button>`
+    : "";
+  const levels = state.thinkingLevels?.length ? state.thinkingLevels : ["off"];
+  const items = showLevels ? levels.map((level) => ({
+    label: thinkingLabel(level), active: state.thinkingLevel === level, onClick: () => selectThink(level),
+  })) : (state.models || []).map((m) => ({
+    label: m.name || m.id, img: modelIcon(m), icon: "spark",
     sub: `${m.provider ? m.provider + " · " : ""}${m.id} · ${fmtTokens(m.contextWindow)} ctx`,
-    active: state.model?.id === m.id, onClick: () => selectModel(m),
-  }))];
-  if (!models.length) items.push({ label: "没有可用模型", labelOnly: true });
-  openMenu(anchor, items, { align: "left", preferUp: true });
+    active: state.model?.id === m.id && state.model?.provider === m.provider, onClick: () => selectModel(m),
+  }));
+  if (!items.length) items.push({ label: "没有可用模型", labelOnly: true });
+  const menu = openMenu(anchor, items, { ...options, html: header + '<div class="menu-list"></div>' + footer });
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", title);
+  const next = menu.querySelector(".model-menu-next"), back = menu.querySelector(".model-menu-back");
+  next?.addEventListener("click", () => openModelMenu(anchor, true));
+  back?.addEventListener("click", () => openModelMenu(anchor));
+  const buttons = [...menu.querySelectorAll(".menu-item")];
+  const current = menu.querySelector(".menu-item.active") || menu.querySelector(".menu-list .menu-item") || buttons[0];
+  current?.focus();
+  menu.addEventListener("keydown", (e) => {
+    if (e.key === "Tab" || e.key === "Escape") {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); }
+      closeMenu(); anchor.focus(); return;
+    }
+    if (e.key === "ArrowLeft" && back) { e.preventDefault(); return back.click(); }
+    if (e.key === "ArrowRight" && e.target === next) { e.preventDefault(); return next.click(); }
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    buttons[(buttons.indexOf(e.target) + step + buttons.length) % buttons.length].focus();
+  });
 }
 
 const MODEL_PREF_KEY = "piwebui.model", THINK_PREF_KEY = "piwebui.thinkingLevel";
 const readModelPref = () => { const p = store.json(MODEL_PREF_KEY); return p?.provider && p?.id ? p : null; };
 const writeModelPref = (m) => { if (m?.provider && m?.id) store.setJson(MODEL_PREF_KEY, { provider: m.provider, id: m.id }); };
 
-async function loadThinkingLevels() {
-  try { return (await api("/api/session/snapshot", { key: state.key })).thinkingLevels || ["off"]; } catch { return state.thinkingLevels; }
+async function refreshThinkingLevels() {
+  const { key, model } = state;
+  try {
+    const snapshot = await api("/api/session/snapshot", { key });
+    if (state.key !== key || state.model !== model) return;
+    state.thinkingLevels = snapshot.thinkingLevels || ["off"];
+    // 切换模型后，pi 可能会把原来的强度调整到新模型支持的档位。
+    state.thinkingLevel = snapshot.state?.thinkingLevel || "off";
+  } catch { /* 保留上次读取的设置 */ }
 }
 
 async function applySavedDefaults() {
-  if (!state.key) return;
-  const w = readModelPref();
-  if (w && state.models.some((m) => m.provider === w.provider && m.id === w.id) && !(state.model?.provider === w.provider && state.model?.id === w.id)) {
+  const { key } = state;
+  if (!key) return;
+  const pref = readModelPref();
+  const w = pref && state.models.find((m) => m.provider === pref.provider && m.id === pref.id);
+  if (w && !(state.model?.provider === w.provider && state.model?.id === w.id)) {
     try {
-      const r = await api("/api/command", { key: state.key, command: { type: "set_model", provider: w.provider, modelId: w.id } });
-      if (r.success !== false) { state.model = r.data?.id ? r.data : w; state.thinkingLevels = await loadThinkingLevels(); await refreshStats(); }
+      const r = await api("/api/command", { key, command: { type: "set_model", provider: w.provider, modelId: w.id } });
+      if (state.key !== key) return;
+      if (r.success !== false) { state.model = r.data?.id ? r.data : w; await refreshThinkingLevels(); await refreshStats(); }
     } catch { /* keep default */ }
   }
+  if (state.key !== key) return;
   const lvl = store.get(THINK_PREF_KEY);
   if (lvl && lvl !== state.thinkingLevel && (state.thinkingLevels || []).includes(lvl)) {
     try {
-      const r = await api("/api/command", { key: state.key, command: { type: "set_thinking_level", level: lvl } });
-      if (r.success !== false) state.thinkingLevel = lvl;
+      const r = await api("/api/command", { key, command: { type: "set_thinking_level", level: lvl } });
+      if (state.key === key && r.success !== false) state.thinkingLevel = lvl;
     } catch { /* keep default */ }
   }
   updateChips();
@@ -3292,11 +3354,15 @@ async function applySavedDefaults() {
 
 async function selectModel(model) {
   if (!state.key || !(await ensureLiveSession())) return;
+  const { key } = state;
   try {
-    const r = await api("/api/command", { key: state.key, command: { type: "set_model", provider: model.provider, modelId: model.id } });
+    const r = await api("/api/command", { key, command: { type: "set_model", provider: model.provider, modelId: model.id } });
+    if (state.key !== key) return;
     if (r.success === false) return toast("切换模型失败：" + (r.error || "pi 拒绝了该模型"), "error");
     state.model = r.data?.id ? r.data : model; writeModelPref(state.model);
-    state.thinkingLevels = await loadThinkingLevels(); await refreshStats(); updateChips();
+    await refreshThinkingLevels();
+    if (state.key !== key) return;
+    updateChips(); void refreshStats();
     toast("已切换到 " + (state.model.name || state.model.id));
   } catch (e) { toast("切换模型失败：" + e.message, "error"); }
 }
@@ -3313,22 +3379,15 @@ function openContextMenu(anchor) {
   ], { align: "left", preferUp: true });
 }
 
-async function openThinkMenu(anchor) {
-  if (state.dormant && (!state.thinkingLevels || state.thinkingLevels.length <= 1)) {
-    openMenu(anchor, [{ label: "思考深度", labelOnly: true }, { label: "正在读取思考深度…", labelOnly: true }], { align: "left", preferUp: true });
-    if (!(await ensureLiveSession()) || el.menuLayer.hidden || state.menuAnchor !== anchor) return;
-  }
-  const levels = state.thinkingLevels?.length ? state.thinkingLevels : ["off"];
-  openMenu(anchor, [{ label: "思考深度", labelOnly: true }, ...levels.map((l) => ({ label: l, active: state.thinkingLevel === l, onClick: () => selectThink(l) }))], { align: "left", preferUp: true });
-}
-
 async function selectThink(level) {
   if (!state.key || !(await ensureLiveSession())) return;
+  const { key } = state;
   try {
-    const r = await api("/api/command", { key: state.key, command: { type: "set_thinking_level", level } });
-    if (r.success === false) return toast("切换思考深度失败：" + (r.error || "pi 拒绝了这个级别"), "error");
+    const r = await api("/api/command", { key, command: { type: "set_thinking_level", level } });
+    if (state.key !== key) return;
+    if (r.success === false) return toast("切换思考强度失败：" + (r.error || "pi 拒绝了这个级别"), "error");
     state.thinkingLevel = level; store.set(THINK_PREF_KEY, level); updateChips();
-  } catch (e) { toast("切换思考深度失败：" + e.message, "error"); }
+  } catch (e) { toast("切换思考强度失败：" + e.message, "error"); }
 }
 
 async function copySessionId(key) {
@@ -3825,6 +3884,7 @@ const themePreference = (m) => (m === "light" || m === "system" ? m : "dark");
 const resolvedTheme = (m) => (m === "system" ? (systemTheme.matches ? "dark" : "light") : m === "light" ? "light" : "dark");
 
 const SKINS = [
+  { id: "codex", label: "简约灰阶", light: "#ffffff", dark: "#181818" },
   { id: "classic", label: "单色反差", light: "#ffffff", dark: "#000000" },
   { id: "paper", label: "赭红纸本", light: "#f3efe6", dark: "#191410" },
   { id: "cyber", label: "赛博终端", light: "#f8f9fc", dark: "#090a12" },
@@ -3833,7 +3893,7 @@ const SKINS = [
   { id: "mint", label: "薄荷陶瓷", light: "#eef3ee", dark: "#0f1713" },
 ];
 const SKIN_ALIASES = { "mint-clay": "mint" };
-const DEFAULT_SKIN_ID = "mint";
+const DEFAULT_SKIN_ID = "codex";
 const resolveSkinId = (id) => { const r = SKIN_ALIASES[id] || id; return SKINS.some((s) => s.id === r) ? r : DEFAULT_SKIN_ID; };
 const currentSkin = () => resolveSkinId(store.get("piwebui.skin"));
 
@@ -4299,8 +4359,10 @@ function bindEvents() {
   el.settingsBtn.addEventListener("click", () => openSettingsMenu(el.settingsBtn));
   el.workspaceChip.addEventListener("click", () => (state.needsWorkspace ? openWorkspacePicker() : openWorkspaceMenu()));
   el.emptyPickBtn.addEventListener("click", openWorkspacePicker);
-  el.modelChip.addEventListener("click", () => openModelMenu(el.modelChip));
-  el.thinkChip.addEventListener("click", () => openThinkMenu(el.thinkChip));
+  el.modelChip.addEventListener("click", () => {
+    if (state.menuAnchor === el.modelChip) return closeMenu();
+    openModelMenu(el.modelChip);
+  });
   el.ctxChip.addEventListener("click", () => openContextMenu(el.ctxChip));
   el.tokChip.addEventListener("click", () => openTokenMenu(el.tokChip));
   el.ctxWarnCompact?.addEventListener("click", () => { if (el.ctxWarnBar) el.ctxWarnBar.hidden = true; syncQueueOffset(); compactSession(); });

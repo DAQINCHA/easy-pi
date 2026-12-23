@@ -62,7 +62,7 @@
     '</div></div></div>' +
     '<div class="composer-shell"><div class="composer" id="composer"><div class="attach-row" id="attachRow"><span class="attach-chip">附件示意 · 不会上传</span></div>' +
     '<textarea id="input" rows="2" placeholder="给 pi 发消息（静态预览，可输入但不会发送）" autocomplete="off"></textarea>' +
-    '<div class="composer-bar"><div class="composer-left"><button class="chip" id="modelChip" type="button">' + ico("spark") + '<span>示例模型</span></button><button class="chip" id="thinkChip" type="button">' + ico("bolt") + '<span>思考</span></button></div>' +
+    '<div class="composer-bar"><div class="composer-left"><button class="chip" id="modelChip" type="button">' + ico("spark") + '<span>示例模型</span><span>中</span>' + ico("down") + '</button></div>' +
     '<div class="composer-right"><button class="icon-btn" id="attachBtn" type="button">' + ico("paperclip") + '</button><button class="send" id="sendBtn" type="button">' + ico("send") + '</button></div></div></div>' +
     '<div class="composer-hint"><span>静态预览 · 示例内容 · 按钮仅作示意，不会发送</span><span class="hint-right">未连接会话或模型</span></div></div></main></div>';
 

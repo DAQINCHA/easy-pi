@@ -11,6 +11,7 @@ const CSS = readFileSync(join(ROOT, "public/styles.css"), "utf8");
 const MANIFEST = JSON.parse(readFileSync(join(ROOT, "public/manifest.webmanifest"), "utf8"));
 
 const EXPECTED_TOPBAR_COLORS = {
+  codex: { light: "#ffffff", dark: "#181818" },
   classic: { light: "#ffffff", dark: "#000000" },
   paper: { light: "#f3efe6", dark: "#191410" },
   cyber: { light: "#f8f9fc", dark: "#090a12" },
@@ -28,8 +29,9 @@ describe("mobile PWA UI specification compliance", () => {
     assert.equal(MANIFEST.display, "standalone");
   });
 
-  it("keeps solid --topbar-bg in CSS aligned with JS SKINS topbar colors for all 6 skins x light/dark", () => {
+  it("keeps solid --topbar-bg in CSS aligned with JS SKINS topbar colors for every skin in light and dark modes", () => {
     const app = loadApp();
+    assert.deepEqual(Array.from(app.SKINS, (s) => s.id).sort(), Object.keys(EXPECTED_TOPBAR_COLORS).sort());
     for (const [skin, modes] of Object.entries(EXPECTED_TOPBAR_COLORS)) {
       const entry = app.SKINS.find((s) => s.id === skin);
       assert.ok(entry, `missing JS SKINS entry for ${skin}`);

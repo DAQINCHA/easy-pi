@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-mode="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>简约灰阶 · 静态预览 · Easy-Pi</title>
+  <meta name="robots" content="noindex">
+  <link rel="stylesheet" href="./_preview.css">
+  <style>
+/* ===== 简约灰阶 · codex · 暗色（点按钮切换） ===== */
+:root {
+  color-scheme: dark;
+  --bg: #181818; --fg: #f2f2f2; --muted: #9c9c9c; --placeholder: var(--muted);
+  --banner-bg: #202020; --banner-fg: var(--fg); --sidebar-bg: #202020; --line: #262626;
+  --brand-bg: #f2f2f2; --brand-fg: #000000; --brand-r: 25%;
+  --new-bg: transparent; --new-fg: var(--fg); --new-r: 10px; --new-align: flex-start;
+  --surf-bg: transparent; --surf-bd: 0; --surf-r: 10px;
+  --card-bg: #202020; --card-bd: 1px solid #373737;
+  --act-bg: #353535; --act-fg: var(--fg);
+  --bub-bg: #232323; --bub-fg: var(--fg); --bub-bd: 0; --bub-r: 16px;
+  --md-fg: var(--fg); --action-fg: #aaaaaa; --action-r: 7px;
+  --head-fg: var(--action-fg); --head-r: 7px; --ok-fg: #75ad8c;
+  --comp-bg: #242424; --comp-bd: var(--card-bd); --comp-r: 22px;
+  --chip-bg: transparent; --chip-bd: 0; --chip-r: 7px; --chip-fg: var(--action-fg);
+  --send-bg: var(--fg); --send-fg: var(--bg); --send-r: 50%;
+}
+
+/* ===== 简约灰阶 · codex · 明色（默认） ===== */
+html[data-mode="light"] {
+  color-scheme: light;
+  --bg: #ffffff; --fg: #0d0d0d; --muted: #6c6c6c;
+  --banner-bg: #f7f7f7; --sidebar-bg: #f7f7f7; --line: #f0f0f0;
+  --brand-bg: #ebebeb; --card-bg: #ffffff; --card-bd: 1px solid #e4e4e4;
+  --act-bg: #e0e0e0; --bub-bg: #f3f3f3;
+  --action-fg: #606060; --ok-fg: #197443; --comp-bg: #f7f7f7;
+}
+  </style>
+</head>
+<body data-skin-title="简约灰阶（codex）"><script src="./_preview.js"></script></body>
+</html>

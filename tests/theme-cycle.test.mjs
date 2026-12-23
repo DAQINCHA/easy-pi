@@ -36,31 +36,31 @@ describe("settings menu appearance controls", () => {
     assert.equal(light.localStorage.getItem("piwebui.theme"), "light");
     assert.equal(light.document.documentElement.dataset.mode, "light");
     assert.equal(light.document.documentElement.dataset.theme, "light");
-    assert.equal(light.document.themeMeta.getAttribute("content"), "#eef3ee");
+    assert.equal(light.document.themeMeta.getAttribute("content"), "#ffffff");
 
     const unknown = loadApp();
     unknown.applyTheme("not-a-mode");
     assert.equal(unknown.localStorage.getItem("piwebui.theme"), "dark");
     assert.equal(unknown.document.documentElement.dataset.mode, "dark");
     assert.equal(unknown.document.documentElement.dataset.theme, "dark");
-    assert.equal(unknown.document.themeMeta.getAttribute("content"), "#0f1713");
+    assert.equal(unknown.document.themeMeta.getAttribute("content"), "#181818");
 
     const systemLight = loadApp({ matchMedia: () => false });
     systemLight.applyTheme("system");
     assert.equal(systemLight.localStorage.getItem("piwebui.theme"), "system");
     assert.equal(systemLight.document.documentElement.dataset.mode, "system");
     assert.equal(systemLight.document.documentElement.dataset.theme, "light");
-    assert.equal(systemLight.document.themeMeta.getAttribute("content"), "#eef3ee");
+    assert.equal(systemLight.document.themeMeta.getAttribute("content"), "#ffffff");
 
     const systemDark = loadApp({ matchMedia: (q) => q.includes("dark") });
     systemDark.applyTheme("system");
     assert.equal(systemDark.document.documentElement.dataset.theme, "dark");
-    assert.equal(systemDark.document.themeMeta.getAttribute("content"), "#0f1713");
+    assert.equal(systemDark.document.themeMeta.getAttribute("content"), "#181818");
   });
 
   it("applySkin persists the choice, sets data-skin and syncs theme-color, currentSkin reads the key", () => {
     const app = loadApp();
-    assert.deepEqual(Array.from(app.SKINS.map((s) => s.id)), ["classic", "paper", "cyber", "sea-salt", "aurora", "mint"]);
+    assert.deepEqual(Array.from(app.SKINS, (s) => s.id), ["codex", "classic", "paper", "cyber", "sea-salt", "aurora", "mint"]);
 
     const picked = loadApp({ localStorage: { "piwebui.skin": "mint" } });
     picked.applyTheme("light");
@@ -77,15 +77,23 @@ describe("settings menu appearance controls", () => {
     assert.equal(alias.currentSkin(), "mint");
 
     const fallback = loadApp({ localStorage: { "piwebui.skin": "gone" } });
-    assert.equal(fallback.currentSkin(), "mint");
+    assert.equal(fallback.currentSkin(), "codex");
     fallback.applySkin("gone");
-    assert.equal(fallback.document.documentElement.dataset.skin, "mint");
-    assert.equal(fallback.localStorage.getItem("piwebui.skin"), "mint");
+    assert.equal(fallback.document.documentElement.dataset.skin, "codex");
+    assert.equal(fallback.localStorage.getItem("piwebui.skin"), "codex");
 
-    assert.equal(loadApp().currentSkin(), "mint");
+    assert.equal(app.currentSkin(), "codex");
   });
 
   it("boot applies the saved theme and skin, and the inline boot script reads both keys", () => {
+    const firstVisit = runInlineBootScript();
+    assert.equal(firstVisit.dataset.skin, "codex");
+    assert.equal(firstVisit.themeColor, "#ffffff");
+
+    const unknown = runInlineBootScript({ store: { "piwebui.skin": "gone" }, dark: true });
+    assert.equal(unknown.dataset.skin, "codex");
+    assert.equal(unknown.themeColor, "#181818");
+
     const lightMint = runInlineBootScript({ store: { "piwebui.theme": "light", "piwebui.skin": "mint" } });
     assert.equal(lightMint.dataset.mode, "light");
     assert.equal(lightMint.dataset.theme, "light");
@@ -119,7 +127,7 @@ describe("settings menu appearance controls", () => {
 
     const items = menu.querySelectorAll(".menu-item");
     const labels = items.map((n) => n.textContent.trim());
-    for (const expected of ["开", "关", "浅色", "深色", "跟随系统", "单色反差", "赭红纸本", "赛博终端", "蓝调海盐", "极光玻璃", "薄荷陶瓷"]) {
+    for (const expected of ["开", "关", "浅色", "深色", "跟随系统", "简约灰阶", "单色反差", "赭红纸本", "赛博终端", "蓝调海盐", "极光玻璃", "薄荷陶瓷"]) {
       assert.ok(labels.includes(expected), "missing settings menu item: " + expected);
     }
 

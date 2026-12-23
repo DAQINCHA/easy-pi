@@ -43,7 +43,7 @@ a { color: inherit; text-decoration: none; }
 .brand-version { margin-left: auto; font-size: 12px; font-weight: 600; color: var(--muted); }
 
 .new-chat {
-  display: flex; align-items: center; justify-content: center; gap: 8px;
+  display: flex; align-items: center; justify-content: var(--new-align, center); gap: 8px;
   margin: 0 16px 12px; width: calc(100% - 32px); min-height: 40px; padding: 8px 12px; font-weight: 600;
   color: var(--new-fg); background: var(--new-bg); border-radius: var(--new-r, 0);
   border: var(--new-bd, 0); box-shadow: var(--new-sh, none);

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { checkProperty, gen } from "./helpers/pbt.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const SKINS = ["classic", "paper", "cyber", "sea-salt", "aurora", "mint"];
+const SKINS = ["codex", "classic", "paper", "cyber", "sea-salt", "aurora", "mint"];
 const MODES = ["light", "dark"];
 
 function parseColor(raw, baseRgb = [255, 255, 255]) {
@@ -116,10 +116,10 @@ function resolveThemeVars(css, skin, mode) {
   return resolved;
 }
 
-describe("PBT — Domain F: All 12 Themes Contrast Matrix, Skin Previews, Print Isolation & Mobile Gesture State Machine", () => {
+describe("PBT — Domain F: Theme Contrast, Skin Previews, Print Isolation & Mobile Gesture State Machine", () => {
   const css = readFileSync(join(ROOT, "public/styles.css"), "utf8");
 
-  it("F1 & F4: Exhaustive 12-theme audit — --bg-hover/--accent-fg AAA (>=7) & π brand icon visibility (>=7)", () => {
+  it("F1 & F4: Every skin in light and dark modes — --bg-hover/--accent-fg AAA (>=7) & π brand icon visibility (>=7)", () => {
     for (const skin of SKINS) {
       for (const mode of MODES) {
         const vars = resolveThemeVars(css, skin, mode);
@@ -182,7 +182,7 @@ describe("PBT — Domain F: All 12 Themes Contrast Matrix, Skin Previews, Print 
     const baseTurnList = css.match(/\.turn-list\s*\{([^}]*)\}/);
     assert.ok(baseTurnList && /padding:\s*0\b/.test(baseTurnList[1]), ".turn-list base rule must set padding: 0");
 
-    // F8: Verify secondary/muted contrast across all 12 themes >= 4.5 AA where applicable
+    // F8: Check danger button contrast for every skin and mode.
     for (const skin of SKINS) {
       for (const mode of MODES) {
         const vars = resolveThemeVars(css, skin, mode);
@@ -204,18 +204,21 @@ describe("PBT — Domain F: All 12 Themes Contrast Matrix, Skin Previews, Print 
     );
   });
 
-  it("F11: All 6 skin_preview/*.html files exist, have balanced CSS, zero 'solid null', and sync key colors", () => {
+  it("F11: Every skin has a preview without 'solid null' or low-contrast yellow action text", () => {
     const dir = join(ROOT, "skin_preview");
     const htmlFiles = readdirSync(dir).filter((f) => f.endsWith(".html"));
-    assert.equal(htmlFiles.length, 6, "expected 6 skin preview HTML files");
+    assert.equal(htmlFiles.length, SKINS.length, "expected one preview HTML file per skin");
+    const previewIds = new Set();
     for (const file of htmlFiles) {
       const content = readFileSync(join(dir, file), "utf8");
+      previewIds.add(content.match(/data-skin-title="[^"]*（([^）]+)）"/)?.[1]);
       assert.ok(!content.includes("solid null"), `${file} contains broken 'solid null' CSS!`);
       assert.ok(
         !/html\[data-mode="light"\]\s*\.action\s*\{[^}]*#ffe600/i.test(content),
         `${file} light .action uses low-contrast yellow #ffe600!`,
       );
     }
+    assert.deepEqual(previewIds, new Set(SKINS));
   });
 
   it("E14: Mobile swipe drawer & kb-open state machine never freezes inline styles or locks kb-open on zoom/resize", () => {

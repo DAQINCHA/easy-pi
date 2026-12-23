@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark" data-mode="dark">
+<html lang="zh-CN" data-theme="dark" data-mode="dark" data-skin="codex">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
@@ -7,7 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
-  <meta name="theme-color" content="#0f1713" />
+  <meta name="theme-color" content="#181818" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Easy-Pi WebUI" />
@@ -17,12 +17,13 @@
       var mode = saved === "light" || saved === "system" ? saved : "dark";
       var resolved = mode === "system" ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : mode;
       var topbarColors = {
+        codex: { light: "#ffffff", dark: "#181818" },
         classic: { light: "#ffffff", dark: "#000000" }, paper: { light: "#f3efe6", dark: "#191410" },
         cyber: { light: "#f8f9fc", dark: "#090a12" }, "sea-salt": { light: "#e6eef2", dark: "#0e171c" },
         aurora: { light: "#eef4fb", dark: "#07101f" }, mint: { light: "#eef3ee", dark: "#0f1713" }
       };
-      var rawSkin = localStorage.getItem("piwebui.skin") || "mint";
-      var skin = rawSkin === "mint-clay" ? "mint" : (topbarColors[rawSkin] ? rawSkin : "mint");
+      var rawSkin = localStorage.getItem("piwebui.skin");
+      var skin = rawSkin === "mint-clay" ? "mint" : (Object.hasOwn(topbarColors, rawSkin) ? rawSkin : "codex");
       document.documentElement.dataset.theme = resolved;
       document.documentElement.dataset.mode = mode;
       document.documentElement.dataset.skin = skin;
@@ -30,7 +31,7 @@
       if (meta) meta.setAttribute("content", topbarColors[skin][resolved]);
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=52" />
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -154,8 +155,12 @@
           <textarea id="input" rows="1" placeholder="给 pi 发消息，输入 / 查看命令" autocomplete="off"></textarea>
           <div class="composer-bar">
             <div class="composer-left">
-              <button class="chip" id="modelChip"><span class="chip-model-ico" id="modelChipIcon"><svg><use href="#i-spark"/></svg></span><span id="modelChipText">模型</span></button>
-              <button class="chip" id="thinkChip"><svg><use href="#i-bolt"/></svg><span id="thinkChipText">思考</span></button>
+              <button class="chip" id="modelChip" type="button" aria-haspopup="menu" aria-expanded="false">
+                <span class="chip-model-ico" id="modelChipIcon" aria-hidden="true"><svg><use href="#i-spark"/></svg></span>
+                <span id="modelChipText">模型</span>
+                <span id="modelChipLevel" hidden></span>
+                <svg aria-hidden="true"><use href="#i-down"/></svg>
+              </button>
               <button class="chip tok" id="tokChip" hidden><svg><use href="#i-tokens"/></svg><span id="tokChipText">缓存</span></button>
               <button class="chip ctx" id="ctxChip" hidden>
                 <span class="ctx-ring" id="ctxRing" aria-hidden="true"><svg viewBox="0 0 16 16"><circle class="ring-track" cx="8" cy="8" r="6"></circle><circle class="ring-arc" id="ctxArc" cx="8" cy="8" r="6"></circle></svg></span>
@@ -176,6 +181,6 @@
 <div class="menu-layer" id="menuLayer" hidden></div>
 <div class="modal-layer" id="modalLayer" hidden></div>
 <input type="file" id="fileInput" multiple hidden />
-<script type="module" src="./js/app.js"></script>
+<script type="module" src="./js/app.js?v=52"></script>
 </body>
 </html>

@@ -10,6 +10,7 @@
 
 | 皮肤 | id | 预览文件 | 状态 | 一句话样子 |
 | --- | --- | --- | --- | --- |
+| 简约灰阶 | `codex` | `skin_preview/简约灰阶.html` | 已实现（默认） | 参考 codex-webui，白色 / 炭灰底、灰色侧栏、圆形发送键 |
 | 单色反差 | `classic` | `skin_preview/单色反差.html` | 已实现 | 纯黑白 + 柠黄，直角 + 白线 + 硬投影 |
 | 赭红纸本 | `paper` | `skin_preview/赭红纸本.html` | 已实现 | 暖纸底 + 赭红，细线排版感 |
 | 赛博终端 | `cyber` | `skin_preview/赛博终端.html` | 已实现 | 冷黑底 + 电光青，直角 + CRT 扫描线 |
