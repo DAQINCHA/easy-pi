@@ -160,30 +160,22 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .new-chat:hover kbd, .new-chat:focus-visible kbd { opacity: 1; }
 
 .search {
-  display: flex; align-items: center; gap: 8px; position: relative;
-  margin: 10px 0 4px; padding: 0 9px; height: 32px; border-radius: var(--radius);
+  display: flex; align-items: center; gap: 6px; flex: none;
+  margin: 0 0 10px; padding: 0 3px 0 9px; height: 32px; border-radius: var(--radius);
   border: var(--border-width) solid var(--ink); background: var(--paper); box-shadow: var(--shadow-soft);
   transition: background .18s var(--ease), border-color .18s var(--ease);
 }
 .search:hover { background: var(--paper); }
 .search svg { width: 15px; height: 15px; color: var(--text-4); flex: none; }
-.search input { flex: 1; min-width: 0; padding-right: 34px; background: none; border: 0; outline: none; font-size: 13px; color: var(--text-1); }
+.search input { flex: 1; min-width: 0; padding: 0; background: none; border: 0; outline: none; font-size: 13px; color: var(--text-1); }
 .search input::placeholder { color: var(--text-4); }
-.search kbd {
-  position: absolute; right: 9px; top: 50%; transform: translateY(-50%);
-  font-family: var(--font-ui); font-size: 11px; color: var(--text-4);
-  background: transparent; border: 0; opacity: 0; pointer-events: none; transition: opacity .16s var(--ease);
-}
-.search:hover kbd { opacity: 1; }
-.search.has-value kbd, .search.has-value:hover kbd { opacity: 0; }
-.search-clear {
-  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
-  width: 22px; height: 22px; display: grid; place-items: center;
+.search-close {
+  flex: none; width: 26px; height: 26px; display: grid; place-items: center;
   border: 0; border-radius: var(--radius); background: transparent; color: var(--text-3);
   transition: color .16s var(--ease), background .16s var(--ease);
 }
-.search-clear svg { width: 13px; height: 13px; color: inherit; }
-.search-clear:hover, .search-clear:focus-visible { color: var(--accent-fg); background: var(--bg-hover); }
+.search-close svg { width: 14px; height: 14px; color: inherit; }
+.search-close:hover, .search-close:focus-visible { color: var(--accent-fg); background: var(--bg-hover); }
 .search-error { color: var(--red); }
 .search-meta { padding: 6px 10px 8px; font-size: 11px; color: var(--text-4); line-height: 1.4; }
 
@@ -353,7 +345,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   color: var(--text-3); flex: none;
   transition: background .16s var(--ease), color .16s var(--ease), border-color .16s var(--ease);
 }
-.icon-btn:hover { background: var(--bg-hover); color: var(--accent-fg); }
+.sidebar-controls { display: flex; align-items: center; gap: 4px; flex: none; }
+.icon-btn:hover, .search-toggle[aria-expanded="true"] { background: var(--bg-hover); color: var(--accent-fg); }
 .icon-btn svg { width: 17px; height: 17px; }
 
 .topbar-more {
@@ -1683,7 +1676,7 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
     border-radius: 0; background: var(--topbar-bg, var(--bg-sidebar)); border-right: 1px solid var(--topbar-border, var(--border));
   }
   .app.sidebar-animating .sidebar { visibility: visible; transition: transform 220ms cubic-bezier(.22, 1, .36, 1); will-change: transform; }
-  .app.sidebar-open .sidebar { transform: translate3d(0, 0, 0); visibility: visible; }
+  .app.sidebar-open .sidebar { transform: translate3d(0, 0, 0); visibility: visible; pointer-events: auto; }
   .app.sidebar-preparing .sidebar { visibility: visible; will-change: transform; }
   .app.sidebar-dragging .sidebar { visibility: visible; transition: none; will-change: transform; pointer-events: none; }
   .app.sidebar-settling .sidebar { visibility: visible; will-change: transform; }
@@ -1707,10 +1700,18 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   }
   .topbar-new-chat { display: grid; }
   .topbar-right { gap: 6px; }
+  .sidebar-controls { gap: 8px; }
+  .sidebar-head .brand-version { max-width: 19%; overflow: hidden; text-overflow: ellipsis; }
+  .sidebar-controls .icon-btn,
   .topbar .nav-toggle, .topbar .topbar-new-chat, .topbar .topbar-more { position: relative; width: 36px; height: 36px; }
+  .sidebar-controls .icon-btn::after,
   .topbar .nav-toggle::after, .topbar .topbar-new-chat::after, .topbar .topbar-more::after,
   .composer-right #attachBtn::after, html.kb-open .send::after { content: ""; position: absolute; inset: -4px; }
+  .sidebar-controls .icon-btn svg,
   .topbar .nav-toggle svg, .topbar .topbar-new-chat svg, .topbar .topbar-more svg { width: 19px; height: 19px; }
+  .search { height: 44px; }
+  .search-close { width: 40px; height: 40px; }
+  .search-close svg { width: 17px; height: 17px; }
   .title-text { font-size: 15px; }
 
   .thread { padding-top: calc(var(--mobile-topbar-h) + env(safe-area-inset-top)); --thread-scrollbar: 0px; padding-left: 0; }

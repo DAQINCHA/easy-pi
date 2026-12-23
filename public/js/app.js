@@ -8,9 +8,10 @@ const $ = (id) => document.getElementById(id);
 const EL_IDS = {
   app: "app", scrim: "scrim", sidebar: "sidebar", resizer: "sidebarResizer",
   rail: "messageRail", railTicks: "railTicks", railTip: "railTip",
-  sessionList: "sessionList", search: "sessionSearch", searchClear: "searchClear",
+  sessionList: "sessionList", search: "sessionSearch", searchBtn: "sidebarSearchButton",
+  searchPanel: "sidebarSearchPanel", searchClose: "sidebarSearchClose",
   newChat: "newChatBtn", brand: "brandHome", workspaceChip: "workspaceChip", workspaceName: "workspaceName",
-  menuBtn: "menuBtn", mobileNewChatBtn: "mobileNewChatBtn", title: "sessionTitle", brandVersion: "brandVersion",
+  menuBtn: "sidebarToggle", mobileNewChatBtn: "mobileNewChatBtn", title: "sessionTitle", brandVersion: "brandVersion",
   settingsBtn: "settingsBtn", thread: "thread", messages: "messages", empty: "emptyState",
   suggestions: "suggestions", emptyPickBtn: "emptyPickBtn", toBottom: "toBottom",
   input: "input", composer: "composer", attachRow: "attachRow",
@@ -44,7 +45,7 @@ const state = {
   procOpen: new Map(), skillOpen: new Map(), attachOpen: new Map(), openThink: false,
   attachments: [], filter: "",
   search: { results: null, scanned: 0, total: 0, truncated: false, loading: false, error: "" },
-  searchSeq: 0, searchTimer: 0, searchAbort: null,
+  searchSeq: 0, searchTimer: 0, searchAbort: null, scrollBeforeSearch: 0,
   sessionGroups: null, collapsedGroups: new Set(["archived"]),
   menuAnchor: null, es: null, statusEs: null, statusRefreshTimer: 0, runtime: new Map(), lastSeq: 0,
   streamGraceTimer: 0, streamRetryTimer: 0, streamRetryCount: 0, streamNeedsResume: false,
@@ -415,18 +416,39 @@ function clearSessionSearch() {
   state.search = { results: null, scanned: 0, total: 0, truncated: false, loading: false, error: "" };
 }
 
-function syncSearchClear() {
-  const has = Boolean(el.search?.value);
-  if (el.search?.parentElement) el.search.parentElement.classList.toggle("has-value", has);
-  if (el.searchClear) el.searchClear.hidden = !has;
+function setSessionSearchOpen(open, restoreFocus = false) {
+  if (open && !sidebarVisible()) toggleSidebar();
+  el.searchPanel.hidden = !open;
+  el.searchBtn.setAttribute("aria-expanded", String(open));
+  if (open) {
+    closeMenu();
+    el.search.focus({ preventScroll: true });
+    el.search.select();
+    return;
+  }
+  el.search.value = "";
+  updateSessionSearch();
+  if (restoreFocus) el.searchBtn.focus({ preventScroll: true });
 }
 
-function scheduleSessionSearch(query) {
-  const seq = ++state.searchSeq;
-  if (state.searchTimer) clearTimeout(state.searchTimer);
+function updateSessionSearch(event) {
+  if (event && (event.isComposing || el.searchPanel.hidden || state.filter === el.search.value)) return;
+  const hadQuery = Boolean(state.filter.trim());
+  state.filter = el.search.value;
+  const query = state.filter.trim();
+  clearSessionSearch();
+  el.newChat.hidden = Boolean(query);
+  if (!query) {
+    if (hadQuery) { renderSessions(); el.sessionList.scrollTop = state.scrollBeforeSearch; }
+    return;
+  }
+  if (!hadQuery) state.scrollBeforeSearch = el.sessionList.scrollTop;
+  const seq = state.searchSeq;
   state.search.loading = true;
-  state.search.error = "";
+  el.sessionList.scrollTop = 0;
+  renderSessions();
   state.searchTimer = setTimeout(() => {
+    state.searchTimer = 0;
     runSessionSearch(query, seq).catch((e) => {
       if (seq !== state.searchSeq || e?.name === "AbortError") return;
       state.search = { ...state.search, loading: false, results: null, error: e?.searchMessage || searchApiErrorMessage(0, e?.message) };
@@ -437,7 +459,6 @@ function scheduleSessionSearch(query) {
 }
 
 async function runSessionSearch(query, seq) {
-  if (state.searchAbort) state.searchAbort.abort();
   const abort = new AbortController();
   state.searchAbort = abort;
   const response = await fetch("/api/sessions/search", {
@@ -793,8 +814,7 @@ async function resetToWorkspace(data) {
   });
   for (const m of [state.sessionNames, state.toolResults, state.toolLive, state.toolOpen]) m.clear();
   loadTemplates();
-  if (el.search) el.search.value = "";
-  syncSearchClear(); clearSessionSearch();
+  setSessionSearchOpen(false);
   renderAttachments(); renderThread(); renderSessions(); updateWorkspace(); updateWorkspaceGate();
   updateChips(); updateStats(); updateSendState();
   try { await newSession(); } catch (e) { toast("已切换目录，但新建会话失败：" + e.message, "error"); }
@@ -4007,8 +4027,17 @@ function beginSidebarToggle() {
   sidebarToggleTimer = setTimeout(finishSidebarToggle, 240);
 }
 function syncNavToggle() {
-  const label = sidebarVisible() ? "收起侧栏" : "展开侧栏";
+  const open = sidebarVisible(), label = open ? "收起侧栏" : "展开侧栏";
   el.menuBtn.title = label; el.menuBtn.setAttribute("aria-label", label);
+  el.menuBtn.setAttribute("aria-expanded", String(open));
+  // 手机抽屉会盖住顶栏，打开时把同一对按钮移到抽屉里。
+  const controls = el.menuBtn.parentElement, head = el.brand.parentElement;
+  if (controls && head) {
+    if (window.innerWidth <= 900 && open) {
+      if (controls.parentElement !== head) head.appendChild(controls);
+    } else if (controls.parentElement === head) el.title.closest(".topbar").prepend(controls);
+  }
+  if (!open && !el.searchPanel.hidden) setSessionSearchOpen(false);
   syncSidebarAvailability();
 }
 function closeMobileSidebar() { el.app.classList.remove("sidebar-open"); beginSidebarToggle(); syncNavToggle(); }
@@ -4023,8 +4052,6 @@ function toggleSidebar() {
   }
   beginSidebarToggle(); syncNavToggle(); requestAnimationFrame(updateRailVisibility);
 }
-
-function focusSessionSearch() { if (!sidebarVisible()) toggleSidebar(); el.search.focus(); el.search.select(); }
 
 function initSidebarResizer() {
   const saved = Number(store.get("piwebui.sidebarWidth", "0"));
@@ -4387,13 +4414,25 @@ function bindEvents() {
     }).catch((err) => toast("打开会话失败：" + err.message, "error"));
   });
 
-  el.search.addEventListener("input", () => {
-    state.filter = el.search.value; syncSearchClear();
-    const q = state.filter.trim();
-    if (!q) clearSessionSearch(); else scheduleSessionSearch(q);
-    renderSessions();
+  setSessionSearchOpen(false);
+  el.searchBtn.addEventListener("click", () => setSessionSearchOpen(el.searchPanel.hidden));
+  el.searchClose.addEventListener("click", () => setSessionSearchOpen(false, true));
+  el.search.addEventListener("input", updateSessionSearch);
+  el.search.addEventListener("compositionend", updateSessionSearch);
+  el.search.addEventListener("keydown", (e) => {
+    if (e.isComposing || (e.key !== "Enter" && e.key !== "ArrowDown")) return;
+    const first = el.sessionList.querySelector(".search-hit .session-item");
+    if (!first) return;
+    e.preventDefault();
+    if (e.key === "Enter") first.click(); else first.focus();
   });
-  el.searchClear?.addEventListener("click", () => { el.search.value = ""; state.filter = ""; syncSearchClear(); clearSessionSearch(); renderSessions(); el.search.focus(); });
+  document.addEventListener("click", (e) => {
+    if (el.searchPanel.hidden) return;
+    const path = e.composedPath();
+    if ([el.searchBtn, el.searchPanel, el.menuLayer, el.modalLayer].some((node) => path.includes(node))) return;
+    if (state.filter.trim() && path.includes(el.sessionList)) return;
+    setSessionSearchOpen(false);
+  });
   el.menuBtn.addEventListener("click", toggleSidebar);
   el.scrim.addEventListener("click", closeMobileSidebar);
   el.settingsBtn.addEventListener("click", () => openSettingsMenu(el.settingsBtn));
@@ -4551,11 +4590,19 @@ function bindEvents() {
   document.addEventListener("keydown", (e) => {
     if (!el.modalLayer.hidden) { if (e.key === "Escape") el.modalLayer.querySelector("[data-close]")?.click(); return; }
     const meta = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
-    if (meta && k === "n") { e.preventDefault(); return void newSession({ resetComposer: true }).catch(() => {}); }
+    if (meta && k === "n") {
+      e.preventDefault();
+      if (!el.searchPanel.hidden) setSessionSearchOpen(false);
+      return void newSession({ resetComposer: true }).catch(() => {});
+    }
     if (meta && k === "b") { e.preventDefault(); return toggleSidebar(); }
-    if (meta && k === "f") { e.preventDefault(); return focusSessionSearch(); }
+    if (meta && k === "f") { e.preventDefault(); return setSessionSearchOpen(true); }
     if (meta && e.key === ",") { e.preventDefault(); return openSettingsMenu(el.settingsBtn); }
-    if (e.key === "Escape") { if (!el.menuLayer.hidden) return closeMenu(); if (state.streaming) { e.preventDefault(); abortRun(); } }
+    if (e.key === "Escape" && !e.isComposing) {
+      if (!el.menuLayer.hidden) return closeMenu();
+      if (!el.searchPanel.hidden) { e.preventDefault(); return setSessionSearchOpen(false, true); }
+      if (state.streaming) { e.preventDefault(); abortRun(); }
+    }
   });
   window.addEventListener("beforeunload", () => state.es?.close());
   window.addEventListener("resize", () => { finishSidebarToggle(); syncNavToggle(); renderRail(); autosize(); });
@@ -4812,7 +4859,7 @@ async function loadAppAfterAuth() {
 }
 
 async function boot() {
-  bindEvents(); syncSearchClear(); registerServiceWorker(); initSidebarResizer();
+  bindEvents(); registerServiceWorker(); initSidebarResizer();
   const theme = store.get("piwebui.theme", "system");
   if (store.get("piwebui.sidebar") === "hidden" && window.innerWidth > 900) el.app.classList.add("sidebar-hidden");
   applyTheme(theme === "light" || theme === "system" ? theme : "dark");
