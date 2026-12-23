@@ -325,7 +325,7 @@ const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-+:?\s*\|)*\s*:?-+:?\s*\|?\s*$/;
 const isTableStart = (lines, i) => i + 1 < lines.length && lines[i].includes("|") && lines[i + 1].includes("-") && TABLE_SEP_RE.test(lines[i + 1]);
 const checkboxify = (html) => html.replace(/^\[ \]\s+/, '<span class="task-box"></span>').replace(/^\[[xX]\]\s+/, '<span class="task-box done"></span>');
 
-/** Parse normalized source into top-level blocks with exact character offsets for incremental streaming. */
+/** Parse normalized source into top-level blocks with start offsets for incremental streaming. */
 function parseBlocksWithOffsets(norm, baseOffset = 0) {
   const lines = norm.split("\n");
   const starts = new Array(lines.length);
@@ -333,15 +333,12 @@ function parseBlocksWithOffsets(norm, baseOffset = 0) {
     starts[idx] = off;
     off += lines[idx].length + 1;
   }
-  const endOffset = baseOffset + norm.length;
   const blocks = [];
   let para = [], paraStart = -1, i = 0;
 
-  const flush = (nextIdx) => {
+  const flush = () => {
     if (!para.length) return;
-    const end = nextIdx < lines.length ? starts[nextIdx] : endOffset;
-    const raw = para.join("\n");
-    blocks.push({ start: paraStart, end, raw, html: "<p>" + inline(raw) + "</p>" });
+    blocks.push({ start: paraStart, html: "<p>" + inline(para.join("\n")) + "</p>" });
     para = [];
     paraStart = -1;
   };
@@ -350,7 +347,7 @@ function parseBlocksWithOffsets(norm, baseOffset = 0) {
     const line = lines[i];
     const fence = line.match(/^\s*(`{3,}|~{3,})\s*([^\s]*)(.*)$/);
     if (fence && !(fence[1][0] === "`" && (fence[2] + fence[3]).includes("`"))) {
-      flush(i);
+      flush();
       const start = starts[i], marker = fence[1][0], size = fence[1].length;
       const lang = (fence[2] || "").replace(/[^\w+#.-]/g, "");
       const closeRe = new RegExp(`^\\s*\\${marker}{${size},}\\s*$`);
@@ -358,37 +355,34 @@ function parseBlocksWithOffsets(norm, baseOffset = 0) {
       i += 1;
       while (i < lines.length && !closeRe.test(lines[i])) { body.push(lines[i]); i += 1; }
       if (i < lines.length) i += 1;
-      const end = i < lines.length ? starts[i] : endOffset;
-      blocks.push({ start, end, raw: norm.slice(start - baseOffset, end - baseOffset), html: codeBlock(body.join("\n"), lang) });
+      blocks.push({ start, html: codeBlock(body.join("\n"), lang) });
       continue;
     }
-    if (!line.trim()) { flush(i); i += 1; continue; }
+    if (!line.trim()) { flush(); i += 1; continue; }
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
-      flush(i);
+      flush();
       const start = starts[i], lv = heading[1].length;
       i += 1;
-      const end = i < lines.length ? starts[i] : endOffset;
-      blocks.push({ start, end, raw: line, html: `<h${lv}>${inline(heading[2].replace(/\s+#+\s*$/, ""))}</h${lv}>` });
+      blocks.push({ start, html: `<h${lv}>${inline(heading[2].replace(/\s+#+\s*$/, ""))}</h${lv}>` });
       continue;
     }
     if (/^\s*([-*_])\s*(?:\1\s*){2,}$/.test(line)) {
-      flush(i);
+      flush();
       const start = starts[i];
       i += 1;
-      blocks.push({ start, end: i < lines.length ? starts[i] : endOffset, raw: line, html: "<hr>" });
+      blocks.push({ start, html: "<hr>" });
       continue;
     }
     if (/^\s*>/.test(line)) {
-      flush(i);
+      flush();
       const start = starts[i], quote = [];
       while (i < lines.length && /^\s*>/.test(lines[i])) { quote.push(lines[i].replace(/^\s*>\s?/, "")); i += 1; }
-      const end = i < lines.length ? starts[i] : endOffset;
-      blocks.push({ start, end, raw: norm.slice(start - baseOffset, end - baseOffset), html: "<blockquote>" + renderMarkdown(quote.join("\n")) + "</blockquote>" });
+      blocks.push({ start, html: "<blockquote>" + renderMarkdown(quote.join("\n")) + "</blockquote>" });
       continue;
     }
     if (isTableStart(lines, i)) {
-      flush(i);
+      flush();
       const start = starts[i], head = splitRow(lines[i]), rows = [];
       i += 2;
       while (i < lines.length && lines[i].includes("|") && lines[i].trim()) { rows.push(splitRow(lines[i])); i += 1; }
@@ -400,12 +394,11 @@ function parseBlocksWithOffsets(norm, baseOffset = 0) {
         for (let c = 0; c < head.length; c += 1) html += "<td>" + inline(row[c] ?? "") + "</td>";
         html += "</tr>";
       }
-      const end = i < lines.length ? starts[i] : endOffset;
-      blocks.push({ start, end, raw: norm.slice(start - baseOffset, end - baseOffset), html: html + "</tbody></table></div>" });
+      blocks.push({ start, html: html + "</tbody></table></div>" });
       continue;
     }
     if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
-      flush(i);
+      flush();
       const start = starts[i], baseIndent = indentOf(line), ordered = /^\s*\d+[.)]\s+/.test(line), items = [];
       while (i < lines.length) {
         const cur = lines[i], m = cur.match(/^([ \t]*)([-*+]|\d+[.)])\s+(.*)$/);
@@ -422,15 +415,14 @@ function parseBlocksWithOffsets(norm, baseOffset = 0) {
       for (const it of items) {
         html += "<li>" + checkboxify(inline(it.text)) + (it.nested.length ? renderMarkdown(it.nested.join("\n")) : "") + "</li>";
       }
-      const end = i < lines.length ? starts[i] : endOffset;
-      blocks.push({ start, end, raw: norm.slice(start - baseOffset, end - baseOffset), html: html + "</" + tag + ">" });
+      blocks.push({ start, html: html + "</" + tag + ">" });
       continue;
     }
     if (paraStart === -1) paraStart = starts[i];
     para.push(line);
     i += 1;
   }
-  flush(lines.length);
+  flush();
   return blocks;
 }
 

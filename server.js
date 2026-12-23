@@ -20,7 +20,7 @@ import {
 } from "./lib/config.js";
 import { AUTH_COOKIE_NAME, createAuth } from "./lib/auth.js";
 import { createGuestAccessManager, createGuestRuntimeAuth } from "./lib/guest-access.js";
-import { createBridgePool } from "./lib/bridge-pool.js";
+import { createBridgePool, piEvent } from "./lib/bridge-pool.js";
 import { createAutoTitle } from "./lib/auto-title.js";
 import { createBranchService } from "./lib/branch-service.js";
 import { buildDormantSnapshot } from "./lib/dormant.js";
@@ -363,11 +363,11 @@ const guestRuntimeAuth = WORKSPACE_LOCKED && GUEST_ACCESS_FILE
 const isRequestAuthenticated = (req) => (guestRuntimeAuth ? guestRuntimeAuth.isAuthenticated(req) : auth.isAuthenticated(req));
 const isAuthEnabled = () => (guestRuntimeAuth ? guestRuntimeAuth.isEnabled() : auth.enabled);
 
-async function handleSessionExport(req, res, url, body) {
+async function handleSessionExport(req, res, url) {
   if (req.headers.origin && !isTrustedOrigin(req)) return json(res, 403, { error: "untrusted origin", code: "origin" });
   if (!workspace) return json(res, 400, { error: "请先选择工作目录" });
-  const file = body?.file || url?.searchParams.get("file") || "";
-  const format = body?.format || url?.searchParams.get("format") || "md";
+  const file = url.searchParams.get("file") || "";
+  const format = url.searchParams.get("format") || "md";
   try {
     let streaming = false;
     for (const b of pool.bridges.values()) if (b.sessionFile && samePath(b.sessionFile, file) && b.streaming) { streaming = true; break; }
@@ -547,25 +547,9 @@ async function handleApi(req, res, url) {
       const file = url.searchParams.get("file") || "";
       const bridge = await pool.ensureBridge(url.searchParams.get("key") || "", { file });
       const since = Number(url.searchParams.get("since") || req.headers["last-event-id"] || 0);
-      let missed = since <= 0;
-      const chunks = [];
-      if (since > 0) {
-        if (since === bridge.seq) {
-          missed = false;
-        } else if (since > bridge.seq) {
-          missed = true;
-        } else {
-          const firstSeq = bridge.events.length ? bridge.events[0].seq : bridge.seq + 1;
-          if (since < firstSeq - 1) {
-            missed = true;
-          } else {
-            missed = false;
-            for (const item of bridge.eventsSince(since)) {
-              chunks.push("id: " + item.seq + "\nevent: pi\ndata: " + JSON.stringify(item.record) + "\n\n");
-            }
-          }
-        }
-      }
+      const replay = bridge.eventsSince(since);
+      const missed = replay === null;
+      const chunks = replay?.map(piEvent) || [];
       chunks.push("event: hello\ndata: " + JSON.stringify({ seq: bridge.seq, missed }) + "\n\n");
       return openSSE(req, res, bridge.clients, chunks, () => isRequestAuthenticated(req));
     }
@@ -601,9 +585,7 @@ async function handleApi(req, res, url) {
     try { return json(res, 200, await searchWorkspaceSessions(workspace, body?.q, { archive: readArchive(), pinned: readPinned() })); }
     catch (e) { return sendFileError(res, e); }
   }
-  if (path === "/api/session/export") return handleSessionExport(req, res, url, body);
-  if (path === "/api/session/branch") return branchService.handleSessionBranch(req, res, body);
-  if (path === "/api/fork") return branchService.handleFork(req, res, body);
+  if (path === "/api/session/branch") return branchService.handleSessionBranch(res, body);
 
   if (path === "/api/session/seen") {
     const item = pool.sessionRuntime.get(String(body.key || "").replace(/^s:/, ""));
@@ -719,7 +701,10 @@ async function handleApi(req, res, url) {
     pool.forgetDormantFile(file);
     return json(res, 200, { ...(await pool.snapshot(bridge)), dormant: false });
   }
-  if (path === "/api/session/snapshot") return json(res, 200, await pool.snapshot(await pool.ensureBridge(body.key, { file: body.file })));
+  if (path === "/api/session/snapshot") {
+    const bridge = await pool.ensureBridge(body.key, { file: body.file });
+    return json(res, 200, await pool.snapshot(bridge, { modelOnly: body.modelOnly === true }));
+  }
   if (path === "/api/fork-messages") {
     const bridge = await pool.ensureBridge(body.key, { file: body.file });
     const r = await pool.command(bridge, { type: "get_fork_messages" });

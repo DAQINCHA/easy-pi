@@ -10,7 +10,6 @@ import {
   buildMarkdownExport,
   escapeRegExp,
   exportFileName,
-  exportSessionFile,
   highlightSnippet,
   listSessionFiles,
   makeExportView,

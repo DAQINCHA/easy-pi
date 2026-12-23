@@ -112,7 +112,7 @@ function failedToolCount(s) {
 function setTool(next, id, patch) {
   const key = String(id || "");
   if (!key) return;
-  next.tools[key] = { id: key, name: "", args: {}, running: false, isError: false, ...(next.tools[key] || {}), ...patch, id: key };
+  next.tools[key] = { name: "", args: {}, running: false, isError: false, ...(next.tools[key] || {}), ...patch, id: key };
 }
 
 export function derivePhase(s) {

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlink
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileFingerprint, parseSessionRecords } from "../lib/tree-nav.js";
-import { searchWorkspaceSessions, exportSessionFile, parseSessionEntries, activeBranch } from "../lib/history.js";
+import { searchWorkspaceSessions, exportSessionFile, parseSessionEntries } from "../lib/history.js";
 import { sessionsDir } from "../lib/sessions.js";
 import { startServer } from "./helpers/harness.mjs";
 

@@ -36,7 +36,7 @@
 按顺序过一遍，每条都对应一次真实踩过的坑：
 
 1. **左下角「工作区」按钮**：基础规则里 `.workspace:hover` 只把底色换回 `--paper`、边框换回 `--ink`，等于零变化。每套皮肤都要自己写一条 `.workspace:hover`，并一起覆盖 `.ws-name` / `.ws-icon` / `.ws-caret` 的颜色。
-2. **「N 个文件已更改」卡片**：`.turn-list` 有 6px 上下内边距，悬停底色会上下留边、填不满卡片。每套皮肤都要写 `.turn-list { padding: 0 }` + `.turn-file { padding: 10px 16px }`。
+2. **「N 个文件已更改」卡片**的基础样式已设 `.turn-list { padding: 0 }` 和 `.turn-file { padding: 10px 16px }`。新皮肤要保留这个效果，避免悬停底色上下留边。
 3. **两处图标圆角只设 `--brand-radius`，而且给比例不给像素**：`.brand-mark`（左上角品牌，26px）、`.empty-mark`（空对话大图标，56px）共用这一个变量。两处尺寸差一倍，写同一个像素值必然「小的看着圆、大的看着方」（8px 在 26px 上快成圆，在 56px 上只是个小角）。默认 `0`；要圆就写 `14.3%` / `38.5%` / `50%` 这种比例。`0` 和 `50%` 两个端点不受尺寸影响，其余都要按比例给。**别在皮肤里另写 `.brand-mark` 的 `border-radius`**，那会让两处再次脱钩。
 4. **π 图标被压黑**：`.brand-mark img`、`.empty-mark img` 上都有 `filter: brightness(0)`。`--brand-tile` 一旦用深色（浅色皮肤的深青、深色皮肤的深蓝），黑 π 就看不见，要补 `filter: none`（参考 `aurora` 深色那两条）。
 5. **悬浮侧栏要补拖动热区**：给 `.app` 加外边距让侧栏「浮起来」之后，`.sidebar-resizer` 还是按原来的轨道位置算，热区会和侧栏边缘差一个边距。
@@ -55,12 +55,13 @@
 </div>
 ```
 
-三个操作按钮是 `.session-item` 的**兄弟节点**，不在行里面。由此带来两个必须同时满足的条件：
+置顶、归档、更多按钮和 `.session-item` 同级。选中时，`sessionItemHtml` 和 `searchHitHtml` 会同时给 `.session-wrap` 和 `.session-item` 加上 `.active`。
 
-- **前景色和底色要用同一个条件**。`.session-wrap:hover` 会把标题刷成 `--accent-fg`；如果底色只写在 `.session-item:hover` 上，那么悬停三个按钮时（行没被悬停）标题会变成 `--accent-fg`、底色却不变。而每套皮肤的 `--accent-fg` 都刻意贴近侧栏底色（单色反差深色是黑压黑、极光玻璃深色是深墨压深蓝），结果就是**整行标题直接消失**。所以基础里那条 `.session-wrap:not(:has(.session-item.active)):hover .session-item { background: var(--bg-hover) }` 不能删。
-- **按钮自己要有区分**。行底色既然也是 `--bg-hover`，被悬停的按钮和行底就同色了，看不出悬停到哪一个。所以 `.session-action:hover` 后面还有一条规则，把按钮填充改成 `color-mix(in srgb, var(--bg-hover) 78%, var(--accent-fg))` —— 同一色相再差一档：深色皮肤压深、浅色皮肤提亮，**不画任何线条**（描边试过，观感不好）。不要为了「干净」把它删掉，也不要改回上面那条 `background: var(--bg-hover)`。
+- 未选中行的前景色和背景色都用 `.session-wrap:not(.active):hover` 判断。鼠标移到右侧按钮时，标题仍要清晰可见。
+- 选中行静止时，操作按钮使用 `--text-selected`。悬停或键盘聚焦时，图标改用 `--accent-fg`。
+- 未选中行的按钮还要用 `color-mix(in srgb, var(--bg-hover) 78%, var(--accent-fg))` 区分按钮和行底色，保留无描边的样式。
 
-改这一段之前先读 `tests/session-sidebar.test.mjs`：它用一个手写的小匹配器近似算选择器优先级，**把 `:not(:has(...))` 当成「多一个类」**。所以看起来更「正确」的写法（例如把条件从 `.session-wrap:hover` 改成 `.session-item:hover ~ .session-action`）会让它判成选中行静止时用错了前景色，测试报红。要改结构就连测试一起改，别偷偷绕过去。
+改这一段之前先读 `tests/session-sidebar.test.mjs`。它会检查选中标记和各状态下生效的颜色，改结构时要同步核对。
 
 ## 改完怎么验
 

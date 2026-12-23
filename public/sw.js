@@ -1,7 +1,7 @@
 /* easy-pi-webui Service Worker：外壳 network-first，/api/* 永不拦截不缓存。 */
-const CACHE_NAME = "pi-webui-v52";
+const CACHE_NAME = "pi-webui-v54";
 const SHELL_ASSETS = [
-  "/", "/index.html", "/styles.css?v=52", "/js/app.js?v=52", "/js/markdown.js", "/js/task-status.js",
+  "/", "/index.html", "/styles.css?v=53", "/js/app.js?v=54", "/js/markdown.js", "/js/task-status.js",
   "/logo.svg", "/icons/mark.svg", "/icons/icon-192.png", "/icons/icon-512.png",
   "/icons/icon-512-maskable.png", "/icons/apple-touch-icon-180.png", "/manifest.webmanifest",
 ];
@@ -33,7 +33,7 @@ async function networkFirst(request, fallbackUrl) {
     if (res && res.ok && res.type === "basic") cache.put(key, res.clone()).catch(() => {});
     return res;
   } catch (err) {
-    const hit = (await cache.match(key)) || (fallbackUrl ? await cache.match(fallbackUrl) : null);
+    const hit = await cache.match(key);
     if (hit) return hit;
     throw err;
   }

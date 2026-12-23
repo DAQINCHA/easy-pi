@@ -19,60 +19,19 @@ const APP = readFileSync(join(ROOT, "public/js/app.js"), "utf8");
 function appSource() {
   const start = APP.indexOf("const $ =");
   if (start === -1) throw new Error("app.js shape changed: const $ not found");
-  return APP.slice(start).replace(/\nboot\(\);\s*$/, "\n") + "\nglobalThis.__app = {\n" +
-    "  state, el, handleEvent, applySnapshot, saveName, refreshSessions, renderSessions, resync,\n" +
-    "  sessionsForSidebar, sessionItemHtml, renameSession, updateHeader,\n" +
-    "  renderThread, refreshCurrentTurn, turnNodes, turnContext, buildTurns, turnSegments,\n" +
-    "  userNode, forkButton, handleForkAction,\n" +
-    "  procStats, procHtml, procMemberHtml, findProcSegment, updateToolDom, bindEvents,\n" +
-    "  applyTheme, applySkin, currentSkin, themePreference, SKINS, openSettingsMenu, openMenu,\n" +
-    "  toggleSidebar, beginSidebarToggle, finishSidebarToggle, syncSidebarAvailability,\n" +
-    "  bindAutoHideScrollbar, notifyEnabled, notificationPermissionState, setNotifyPref,\n" +
-    "  bindSidebarSwipe, boot,\n" +
-    "  syncProcNode: typeof syncProcNode === 'function' ? syncProcNode : undefined,\n" +
-    "  patchAssistantNode: typeof patchAssistantNode === 'function' ? patchAssistantNode : undefined,\n" +
-    "  reconcileBody: typeof reconcileBody === 'function' ? reconcileBody : undefined,\n" +
-    "  rememberSessionName: typeof rememberSessionName === 'function' ? rememberSessionName : undefined,\n" +
-    "  applySessionList: typeof applySessionList === 'function' ? applySessionList : undefined,\n" +
-    "  nextSessionsSeq: typeof nextSessionsSeq === 'function' ? nextSessionsSeq : undefined,\n" +
-    "  sessionNames: typeof sessionNames !== 'undefined' ? sessionNames : undefined,\n" +
-    "  visiblePromptText: typeof visiblePromptText === 'function' ? visiblePromptText : undefined,\n" +
-    "  userVisibleText: typeof userVisibleText === 'function' ? userVisibleText : undefined,\n" +
-    "  requestBodyBytes: typeof requestBodyBytes === 'function' ? requestBodyBytes : undefined,\n" +
-    "  requestTooLarge: typeof requestTooLarge === 'function' ? requestTooLarge : undefined,\n" +
-    "  requestTooLargeMessage: typeof requestTooLargeMessage === 'function' ? requestTooLargeMessage : undefined,\n" +
-    "  sendMessage: typeof sendMessage === 'function' ? sendMessage : undefined,\n" +
-    "  addOptimisticUser: typeof addOptimisticUser === 'function' ? addOptimisticUser : undefined,\n" +
-    "  settleOptimisticUser: typeof settleOptimisticUser === 'function' ? settleOptimisticUser : undefined,\n" +
-    "  clearOptimistic: typeof clearOptimistic === 'function' ? clearOptimistic : undefined,\n" +
-    "  updateSendState: typeof updateSendState === 'function' ? updateSendState : undefined,\n" +
-    "  finishMessage: typeof finishMessage === 'function' ? finishMessage : undefined,\n" +
-    "  renderQueue: typeof renderQueue === 'function' ? renderQueue : undefined,\n" +
-    "  queueItems: typeof queueItems === 'function' ? queueItems : undefined,\n" +
-    "  queueSummary: typeof queueSummary === 'function' ? queueSummary : undefined,\n" +
-    "  applyQueueUpdate: typeof applyQueueUpdate === 'function' ? applyQueueUpdate : undefined,\n" +
-    "  clearQueued: typeof clearQueued === 'function' ? clearQueued : undefined,\n" +
-    "  insertQueuedItem: typeof insertQueuedItem === 'function' ? insertQueuedItem : undefined,\n" +
-    "  cancelQueuedItem: typeof cancelQueuedItem === 'function' ? cancelQueuedItem : undefined,\n" +
-    "  openSession: typeof openSession === 'function' ? openSession : undefined,\n" +
-    "  newSession: typeof newSession === 'function' ? newSession : undefined,\n" +
-    "  deleteSession: typeof deleteSession === 'function' ? deleteSession : undefined,\n" +
-    "  ensureLiveSession: typeof ensureLiveSession === 'function' ? ensureLiveSession : undefined,\n" +
-    "  connectStream: typeof connectStream === 'function' ? connectStream : undefined,\n" +
-    "  refreshStats: typeof refreshStats === 'function' ? refreshStats : undefined,\n" +
-    "  refreshForkMessages: typeof refreshForkMessages === 'function' ? refreshForkMessages : undefined,\n" +
-    "  renderAttachments: typeof renderAttachments === 'function' ? renderAttachments : undefined,\n" +
-    "  addFiles: typeof addFiles === 'function' ? addFiles : undefined,\n" +
-    "  clearPendingEdit: typeof clearPendingEdit === 'function' ? clearPendingEdit : undefined,\n" +
-    "  commitPendingEdit: typeof commitPendingEdit === 'function' ? commitPendingEdit : undefined,\n" +
-    "  forkEntryMap: typeof forkEntryMap === 'function' ? forkEntryMap : undefined,\n" +
-    "  captureFocus: typeof captureFocus === 'function' ? captureFocus : undefined,\n" +
-    "  restoreFocus: typeof restoreFocus === 'function' ? restoreFocus : undefined,\n" +
-    "  abortRun: typeof abortRun === 'function' ? abortRun : undefined,\n" +
-    "  updateCtxWarning: typeof updateCtxWarning === 'function' ? updateCtxWarning : undefined,\n" +
-    "  readDrafts: typeof readDrafts === 'function' ? readDrafts : undefined,\n" +
-    "  saveDraftNow: typeof saveDraftNow === 'function' ? saveDraftNow : undefined,\n" +
-    "};\n";
+  return APP.slice(start).replace(/\nboot\(\);\s*$/, "\n") + `
+globalThis.__app = {
+  state, el, boot, bindEvents, handleEvent, applySnapshot, resync, openSession,
+  nextSessionsSeq, saveName, refreshSessions, renderSessions, sessionsForSidebar, sessionItemHtml, updateHeader,
+  renderThread, restoreFocus, forkEntryMap, visiblePromptText, renderAttachments, clearPendingEdit,
+  applyTheme, applySkin, currentSkin, SKINS, openSettingsMenu,
+  toggleSidebar, finishSidebarToggle, bindAutoHideScrollbar,
+  notifyEnabled, notificationPermissionState, setNotifyPref,
+  requestBodyBytes, requestTooLarge, requestTooLargeMessage, sendMessage, updateSendState,
+  addOptimisticUser, finishMessage, queueItems, queueSummary, applyQueueUpdate, insertQueuedItem, cancelQueuedItem,
+  updateCtxWarning, readDrafts, saveDraftNow,
+};
+`;
 }
 
 const APP_SCRIPT = new vm.Script(appSource(), { filename: "public/js/app.js" });
@@ -231,7 +190,7 @@ function attach(node, parent) {
   recordOp(node, "insert", {});
 }
 
-export function makeElement(id = "", tagName = "div", trace = null) {
+function makeElement(id = "", tagName = "div", trace = null) {
   const childNodes = [];
   const attrs = new Map();
   const listeners = new Map();
@@ -878,7 +837,7 @@ export function sidebarLabels(app) {
   return labels;
 }
 
-export function decodeHtml(text) {
+function decodeHtml(text) {
   return String(text)
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
@@ -886,5 +845,3 @@ export function decodeHtml(text) {
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, "&");
 }
-
-export { escapeHtml, renderMarkdown, PHASE, connectionLabel, createTaskState, describeTask, reduceTaskState, shouldNotifyDone };

@@ -133,17 +133,6 @@ export const gen = {
   bool: (p = 0.5) => makeGen((rng) => rng.bool(p), (v) => (v ? [false] : [])),
   int: (min, max) => makeGen((rng) => rng.int(min, max), (v) => shrinkInt(v, min)),
   oneOf: (values) => makeGen((rng) => rng.pick(values), (v) => (values.length && v !== values[0] ? [values[0]] : [])),
-  weighted: (pairs) => {
-    const total = pairs.reduce((s, [w]) => s + w, 0);
-    return makeGen((rng) => {
-      let r = rng.next() * total;
-      for (const [w, g] of pairs) {
-        r -= w;
-        if (r <= 0) return g.sample(rng);
-      }
-      return pairs[pairs.length - 1][1].sample(rng);
-    });
-  },
   string: ({ min = 0, max = 32, alphabet = ASCII_PRINTABLE } = {}) =>
     makeGen(
       (rng) => {

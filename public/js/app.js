@@ -28,8 +28,8 @@ const el = {};
 for (const [k, id] of Object.entries(EL_IDS)) el[k] = $(id);
 
 const state = {
-  key: null, file: null, dormant: false, branchMap: {}, templates: [], templatesCustomized: false,
-  workspace: "", needsWorkspace: false, workspaceError: "", platform: "", canNativePick: false,
+  key: null, file: null, dormant: false, branchMap: {}, templates: [],
+  workspace: "", needsWorkspace: false, workspaceError: "", canNativePick: false,
   workspaceLocked: false, allowedWorkspaces: [], guestWorkspacesEnabled: false,
   authEnabled: false, authModalOpen: false, piVersion: "",
   sessions: [], sessionsLimit: 80, sessionsHasMore: false,
@@ -43,14 +43,14 @@ const state = {
   toolResults: new Map(), toolLive: new Map(), toolOpen: new Map(),
   procOpen: new Map(), skillOpen: new Map(), attachOpen: new Map(), openThink: false,
   attachments: [], filter: "",
-  search: { query: "", results: null, scanned: 0, total: 0, truncated: false, loading: false, error: "" },
+  search: { results: null, scanned: 0, total: 0, truncated: false, loading: false, error: "" },
   searchSeq: 0, searchTimer: 0, searchAbort: null,
   sessionLayout: "grouped", pinnedOpen: true, chatsOpen: true, archivedOpen: false,
   menuAnchor: null, es: null, statusEs: null, statusRefreshTimer: 0, runtime: new Map(), lastSeq: 0,
   streamGraceTimer: 0, streamRetryTimer: 0, streamRetryCount: 0, streamNeedsResume: false,
   statusRetryTimer: 0, statusRetryCount: 0, statusNeedsResume: false, lastHiddenAt: 0, bootFailed: false,
   pwaResetting: false,
-  queued: { steering: [], followUp: [], local: [], images: [] }, queue: 0, queueBusy: false, queueSeq: 0,
+  queued: { steering: [], followUp: [], local: [], images: [] }, queue: 0, queueBusy: false,
   pendingQueueEvent: null, sessionEpoch: 0, wakingPromise: null, stopping: false, slash: null,
   activity: "", railActive: null, task: createTaskState(), ctxPercent: null, ctxWarnDismissedFor: "",
 };
@@ -412,7 +412,7 @@ function clearSessionSearch() {
   state.searchSeq += 1;
   if (state.searchTimer) { clearTimeout(state.searchTimer); state.searchTimer = 0; }
   if (state.searchAbort) { state.searchAbort.abort(); state.searchAbort = null; }
-  state.search = { query: "", results: null, scanned: 0, total: 0, truncated: false, loading: false, error: "" };
+  state.search = { results: null, scanned: 0, total: 0, truncated: false, loading: false, error: "" };
 }
 
 function syncSearchClear() {
@@ -450,7 +450,7 @@ async function runSessionSearch(query, seq) {
     err.searchMessage = searchApiErrorMessage(response.status, data.error);
     throw err;
   }
-  state.search = { query: data.query || query, results: data.results || [], scanned: data.scanned || 0, total: data.total || 0, truncated: Boolean(data.truncated), loading: false, error: "" };
+  state.search = { results: data.results || [], scanned: data.scanned || 0, total: data.total || 0, truncated: Boolean(data.truncated), loading: false, error: "" };
   renderSessions();
 }
 
@@ -793,7 +793,7 @@ async function resetToWorkspace(data) {
   if (el.search) el.search.value = "";
   syncSearchClear(); clearSessionSearch();
   renderAttachments(); renderThread(); renderSessions(); updateWorkspace(); updateWorkspaceGate();
-  updateChips(); updateStats(); updateSendState(); updateWorking(); updateHeader();
+  updateChips(); updateStats(); updateSendState();
   try { await newSession(); } catch (e) { toast("已切换目录，但新建会话失败：" + e.message, "error"); }
 }
 
@@ -919,7 +919,6 @@ function syncConnectionHint(extra) {
 
 function syncTurnFilesFromTask() {
   const files = state.task?.turnFiles || [];
-  if (!files.length) return;
   for (const f of files) if (!state.turnFiles.has(f)) state.turnFiles.set(f, "write");
   if (!state.streaming) state.turnSummary = buildTurnSummary();
 }
@@ -932,15 +931,6 @@ const scrollNearBottom = () => el.thread.scrollHeight - el.thread.scrollTop - el
 function scrollBottom(force) {
   if (!force && !scrollNearBottom()) return;
   requestAnimationFrame(() => { el.thread.scrollTop = el.thread.scrollHeight; });
-}
-
-function indexToolResults() {
-  state.toolResults.clear();
-  for (const m of state.messages) {
-    if (m.role === "toolResult" && m.toolCallId) {
-      state.toolResults.set(m.toolCallId, { content: m.content, isError: m.isError, durationMs: m.durationMs, done: true });
-    }
-  }
 }
 
 const thinkHtml = (text, live) => {
@@ -1066,31 +1056,45 @@ function toolCardHtml(call, result) {
 
 const contentBlocks = (m) => typeof m.content === "string" ? [{ type: "text", text: m.content }] : (Array.isArray(m.content) ? m.content : []);
 
-function buildTurns(messages) {
-  const turns = [];
-  let cur = null;
-  for (let index = 0; index < messages.length; index += 1) {
-    const m = messages[index];
-    if (!m || m.role === "system") continue;
-    if (m.role === "user") { cur = { index: turns.length, user: { message: m, index }, parts: [] }; turns.push(cur); continue; }
-    if (!cur) { cur = { index: turns.length, user: null, parts: [] }; turns.push(cur); }
-    cur.parts.push({ message: m, index });
+// 快照会替换整个消息数组，流式回复只在消息完成时追加。每条消息只分组一次。
+let threadIndex;
+function indexMessages() {
+  const messages = state.messages;
+  if (threadIndex?.messages !== messages || threadIndex.count > messages.length) {
+    threadIndex = { messages, count: 0, turns: [], users: [], toolCallIds: new Set(), lastAssistantTurn: null };
+    state.toolResults.clear();
   }
-  return turns;
+  const { turns, users, toolCallIds } = threadIndex;
+  while (threadIndex.count < messages.length) {
+    const index = threadIndex.count++, message = messages[index];
+    if (!message || message.role === "system") continue;
+    const part = { message, index };
+    if (message.role === "user") {
+      turns.push({ index: turns.length, user: part, parts: [] });
+      users.push(part);
+      threadIndex.lastAssistantTurn = null;
+      threadIndex.forkMap = null;
+      continue;
+    }
+    if (!turns.length) turns.push({ index: 0, user: null, parts: [] });
+    const turn = turns[turns.length - 1];
+    turn.parts.push(part);
+    turn.replyImages = null;
+    if (message.role === "assistant") {
+      threadIndex.lastAssistantTurn = turn;
+      for (const b of contentBlocks(message)) if (b?.type === "toolCall" && b.id) toolCallIds.add(b.id);
+    } else if (message.role === "toolResult" && message.toolCallId) {
+      const { content, isError, durationMs } = message;
+      state.toolResults.set(message.toolCallId, { content, isError, durationMs, done: true });
+    }
+  }
+  return threadIndex;
 }
 
-function collectToolCallIds(extraBlocks, messages = state.messages) {
-  const ids = new Set();
-  const add = (blocks) => { for (const b of blocks || []) if (b?.type === "toolCall" && b.id) ids.add(b.id); };
-  for (const m of messages) if (m?.role === "assistant") add(contentBlocks(m));
-  add(extraBlocks);
-  return ids;
-}
-
-function turnSegments(turn, liveBlocks, cachedCallIds = null) {
+function turnSegments(turn, liveBlocks) {
   const segments = [];
   let run = null, ordinal = 0;
-  const toolCallIds = cachedCallIds || collectToolCallIds(liveBlocks);
+  const { toolCallIds } = indexMessages();
   const addBlocks = (blocks, live) => {
     for (const b of blocks || []) {
       if (!b) continue;
@@ -1107,8 +1111,12 @@ function turnSegments(turn, liveBlocks, cachedCallIds = null) {
   for (const part of turn.parts) {
     const m = part.message;
     if (m.role === "assistant") addBlocks(contentBlocks(m), false);
-    else if (m.role === "toolResult") { if (!m.toolCallId || !toolCallIds.has(m.toolCallId)) { run = null; segments.push({ type: "other", message: m, index: part.index }); } }
-    else if (m.role === "custom" || m.role === "developer") { run = null; segments.push({ type: "other", message: m, index: part.index }); }
+    else if (m.role === "toolResult" || m.role === "custom" || m.role === "developer") {
+      if (m.role === "toolResult" && m.toolCallId && (toolCallIds.has(m.toolCallId) ||
+          liveBlocks?.some((b) => b?.type === "toolCall" && b.id === m.toolCallId))) continue;
+      run = null;
+      segments.push({ type: "other", message: m, index: part.index });
+    }
   }
   if (liveBlocks?.length) addBlocks(liveBlocks, true);
   return segments.filter((s) => s.type !== "proc" || s.members.length);
@@ -1143,10 +1151,10 @@ function procStats(members, options = {}) {
   return { title: members.length + " 个步骤", stateText, icon, tone };
 }
 
-function procMemberHtml(member) {
-  const b = member.block;
-  if (member.live && b.type === "toolCall") return toolCardHtml({ id: b.id, name: b.name, arguments: parseArgs(b) }, state.toolResults.get(b.id) || state.toolLive.get(b.id));
-  return blockHtml(b, member.live);
+function procMemberHtml({ block, live }) {
+  if (block.type === "thinking") return thinkHtml(block.thinking || block.text || "", live);
+  const call = live ? { id: block.id, name: block.name, arguments: parseArgs(block) } : block;
+  return toolCardHtml(call, state.toolResults.get(call.id) || state.toolLive.get(call.id));
 }
 
 function procHtml(segment, options = {}) {
@@ -1172,24 +1180,10 @@ function otherHtml(segment) {
 function findProcSegment(key) {
   const m = /^t(\d+):g(\d+)$/.exec(String(key || ""));
   if (!m) return null;
-  const turns = buildTurns(state.messages), index = Number(m[1]), turn = turns[index];
+  const { turns } = indexMessages(), index = Number(m[1]), turn = turns[index];
   if (!turn) return null;
   const liveBlocks = state.live && index === turns.length - 1 ? (state.live.blocks || state.live.content) : null;
   return turnSegments(turn, liveBlocks).find((s) => s.type === "proc" && s.ordinal === Number(m[2])) || null;
-}
-
-function blockHtml(block, live, caret) {
-  if (!block) return "";
-  if (block.type === "text") {
-    if (!live && !String(block.text || "").trim()) return "";
-    return `<div class="markdown${caret ? " is-streaming" : ""}">${renderMarkdown(block.text || "")}</div>`;
-  }
-  if (block.type === "thinking") {
-    const t = block.thinking || block.text || "";
-    return !live && !String(t).trim() ? "" : thinkHtml(t, live);
-  }
-  if (block.type === "toolCall") return toolCardHtml(block, state.toolResults.get(block.id) || state.toolLive.get(block.id));
-  return "";
 }
 
 /* ------------------------------------------------------------------ */
@@ -1197,17 +1191,21 @@ function blockHtml(block, live, caret) {
 /* ------------------------------------------------------------------ */
 
 function forkEntryMap() {
-  const map = new Map();
+  const thread = indexMessages();
   const forks = state.forkMessages || [];
+  if (thread.forkMap && thread.forks === forks) return thread.forkMap;
+  const map = new Map();
+  thread.forks = forks;
+  thread.forkMap = map;
   if (!forks.length) return map;
-  const users = state.messages.filter((m) => m?.role === "user");
+  const { users } = thread;
   if (users.length === forks.length) {
-    for (let i = 0; i < users.length; i += 1) map.set(users[i], forks[i].entryId);
+    for (let i = 0; i < users.length; i += 1) map.set(users[i].message, forks[i].entryId);
     return map;
   }
   const forkTexts = forks.map((f) => String(f.text || "").trim());
   let cursor = 0;
-  for (const m of users) {
+  for (const { message: m } of users) {
     const text = textOf(m).trim();
     const head = text.slice(0, 24);
     let hit = -1;
@@ -1228,18 +1226,18 @@ function isTurnLocked() {
   return p === PHASE.WAITING || p === PHASE.THINKING || p === PHASE.WRITING || p === PHASE.TOOL || p === PHASE.RETRYING || p === PHASE.WORKING;
 }
 
-const turnLockTitle = (fb) => isTurnLocked() ? "当前对话还在进行或等待确认，结束后再试。这样不会中断现在的任务" : fb;
+const TURN_LOCK_TITLE = "当前对话还在进行或等待确认，结束后再试。这样不会中断现在的任务";
 
-function forkButton(act, entryId, label, hardBlocked, title, icon, locked = isTurnLocked()) {
-  const disabled = hardBlocked || locked || !entryId;
-  const tip = hardBlocked ? title : (locked ? "当前对话还在进行或等待确认，结束后再试。这样不会中断现在的任务" : title);
-  return `<button class="action" type="button" data-fork-action${hardBlocked ? " data-fork-blocked" : ""} data-act="${act}" data-entry-id="${escapeHtml(entryId || "")}"${disabled ? " disabled" : ""} title="${escapeHtml(tip)}" aria-label="${escapeHtml(label)}">${icon ? ICON(icon) : ""}${label}</button>`;
+function forkButton(act, entryId, label, title, icon, locked) {
+  const disabled = locked || !entryId;
+  const tip = locked ? TURN_LOCK_TITLE : title;
+  return `<button class="action" type="button" data-fork-action data-act="${act}" data-entry-id="${escapeHtml(entryId || "")}"${disabled ? " disabled" : ""} title="${escapeHtml(tip)}" aria-label="${escapeHtml(label)}">${ICON(icon)}${label}</button>`;
 }
 
 function setForkButtonsBusy(busy) {
   const locked = busy || isTurnLocked();
   for (const b of document.querySelectorAll("[data-fork-action]")) {
-    b.disabled = b.hasAttribute("data-fork-blocked") || locked || !b.getAttribute("data-entry-id");
+    b.disabled = locked || !b.getAttribute("data-entry-id");
   }
   for (const b of document.querySelectorAll("[data-branch-leaf]")) {
     b.disabled = locked || !b.getAttribute("data-branch-leaf");
@@ -1286,7 +1284,7 @@ function userNode(message, index, ctx = {}) {
     }).join("") + "</div>";
   }
   if (skill) {
-    bubble += `<div class="skill-invoke${skillOpen ? " open" : ""}" data-skill-key="${escapeHtml(skillKey)}" data-skill-name="${escapeHtml(skill.name)}">` +
+    bubble += `<div class="skill-invoke${skillOpen ? " open" : ""}" data-skill-key="${escapeHtml(skillKey)}">` +
       `<button class="skill-head" type="button" data-skill-toggle aria-expanded="${skillOpen ? "true" : "false"}"><span class="skill-label">skill</span>` +
       `<span class="skill-name">${escapeHtml(skill.name)}</span><span class="skill-hint">${skillOpen ? "收起" : "展开"}</span></button>` +
       `<pre class="skill-body"${skillOpen ? "" : " hidden"}>${escapeHtml(skill.content)}</pre></div>`;
@@ -1301,52 +1299,32 @@ function userNode(message, index, ctx = {}) {
   let foot = `<button class="action" type="button" data-act="copy-user" aria-label="复制内容">${ICON("copy")}复制内容</button>` +
     `<button class="action" type="button" data-act="copy-user-full" aria-label="复制完整请求" title="包含机器提示词、绝对路径和 Skill 正文，仅供排障">${ICON("copy")}复制完整请求</button>`;
   if (ctx.forkEntryId) {
-    foot += forkButton("edit-user", ctx.forkEntryId, "编辑内容", false, "把这条请求放回输入框。只有发送时才会从这里继续，原来的回答还在。取消则不会改动对话", "edit", locked);
-    foot += forkButton("branch-user", ctx.forkEntryId, "创建分支", false, "从这条请求之前另开一个独立会话，并把这条请求的文字和图片放入输入框，不会自动发送。原来的对话还在", "branch", locked);
+    foot += forkButton("edit-user", ctx.forkEntryId, "编辑内容", "把这条请求放回输入框。只有发送时才会从这里继续，原来的回答还在。取消则不会改动对话", "edit", locked);
+    foot += forkButton("branch-user", ctx.forkEntryId, "创建分支", "从这条请求之前另开一个独立会话，并把这条请求的文字和图片放入输入框，不会自动发送。原来的对话还在", "branch", locked);
   }
   node.innerHTML = `${bubble}<div class="msg-foot">${foot}</div>`;
   node.__copyText = text;
-  node.__rawText = text;
   return node;
 }
 
-function lastUserAndAssistant() {
-  let lastUser = null, lastAssistant = null, lastMessage = null;
-  for (const m of state.messages) {
-    if (!m) continue;
-    if (m.role === "user") lastUser = m;
-    if (m.role === "assistant") lastAssistant = m;
-    if (m.role === "user" || m.role === "assistant") lastMessage = m;
-  }
-  return { lastUser, lastAssistant, lastMessage };
-}
-
-function turnContext(turn, options) {
-  const opts = options || {};
-  const shared = opts.shared || null;
-  const forkMap = shared ? shared.forkMap : (opts.skipFork ? null : forkEntryMap());
-  const { lastUser, lastAssistant, lastMessage } = shared ? shared.lasts : (opts.skipFork ? { lastUser: null, lastAssistant: null, lastMessage: null } : lastUserAndAssistant());
-  const userMessage = turn.user ? turn.user.message : null;
-  const userEntryId = userMessage && forkMap ? (forkMap.get(userMessage) || null) : null;
-  const locked = shared ? shared.locked : isTurnLocked();
-  const ownsLastAssistant = Boolean(lastAssistant) && turn.parts.some((p) => p.message === lastAssistant);
-  const lastMessageIsAssistant = Boolean(lastMessage) && lastMessage.role === "assistant";
+function turnContext(turn, opts = {}) {
+  const userEntryId = turn.user ? forkEntryMap().get(turn.user.message) || null : null;
+  const locked = isTurnLocked();
   const streaming = Boolean(opts.streaming);
   return {
-    user: { forkEntryId: userEntryId, hasImages: userMessage ? imageBlocks(userMessage).length > 0 : false, isLastUser: Boolean(userMessage) && userMessage === lastUser, locked },
+    user: { forkEntryId: userEntryId, locked },
     branch: userEntryId ? (state.branchMap[userEntryId] || null) : null,
-    locked, regenEntryId: userEntryId, ownsLastAssistant, lastMessageIsAssistant,
-    canClone: Boolean(ownsLastAssistant && lastMessageIsAssistant && !streaming && !locked),
+    locked, regenEntryId: userEntryId,
+    canClone: !streaming && !locked && indexMessages().lastAssistantTurn === turn,
     liveBlocks: opts.liveBlocks || null,
     streaming, processRunning: Boolean(opts.processRunning), refresh: Boolean(opts.refresh),
     skipUser: Boolean(opts.skipUser),
-    toolCallIds: shared ? shared.toolCallIds : null,
   };
 }
 
 function buildTurnChunks(turn, ctx) {
-  const segments = turnSegments(turn, ctx.liveBlocks, ctx.toolCallIds);
-  const replyImages = collectTurnImages(turn);
+  const segments = turnSegments(turn, ctx.liveBlocks);
+  const replyImages = turn.replyImages ??= collectTurnImages(turn);
   const lastSeg = segments[segments.length - 1];
   const activeProc = ctx.processRunning && lastSeg?.type === "proc" ? lastSeg.key : null;
   const chunks = [];
@@ -1372,10 +1350,10 @@ function chunkFootInfo(ctx, hasText) {
   const branchHtml = ctx.branch && !ctx.streaming ? branchSwitchHtml(ctx.branch, ctx.locked) : "";
   let html = branchHtml + (hasText ? `<button class="action" type="button" data-act="copy-bot" aria-label="复制内容">${ICON("copy")}复制内容</button>` : "");
   if (ctx.regenEntryId && !ctx.streaming) {
-    html += forkButton("retry-bot", ctx.regenEntryId, "重新生成", false, "在同一会话里按原来的请求重新生成。原来的回答还在。重新生成会重新执行任务；已修改文件不会自动回滚", "refresh", ctx.locked);
+    html += forkButton("retry-bot", ctx.regenEntryId, "重新生成", "在同一会话里按原来的请求重新生成。原来的回答还在。重新生成会重新执行任务；已修改文件不会自动回滚", "refresh", ctx.locked);
   }
   if (ctx.canClone && ctx.regenEntryId) {
-    html += forkButton("clone-bot", ctx.regenEntryId, "创建分支", false, "复制当前完整对话（含最后回复）到一个新的独立会话。输入框是空的，不会自动发送。原来的对话还在", "branch", ctx.locked);
+    html += forkButton("clone-bot", ctx.regenEntryId, "创建分支", "复制当前完整对话（含最后回复）到一个新的独立会话。输入框是空的，不会自动发送。原来的对话还在", "branch", ctx.locked);
   }
   return { html, cls: "msg-foot" + (branchHtml ? " has-branch" : "") };
 }
@@ -1465,38 +1443,6 @@ function syncProcNode(prev, next) {
 function directChildByClass(node, cls) {
   for (const ch of node.childNodes) if (ch.nodeType === 1 && ch.classList.contains(cls)) return ch;
   return null;
-}
-
-function reconcileBody(prevBody, nextBody) {
-  const prevProcs = new Map();
-  for (const ch of prevBody.childNodes) if (ch.nodeType === 1 && ch.hasAttribute("data-proc-key")) prevProcs.set(ch.getAttribute("data-proc-key"), ch);
-  const desired = Array.from(nextBody.childNodes), wanted = new Set();
-  for (const ch of desired) if (ch.nodeType === 1 && ch.hasAttribute("data-proc-key")) wanted.add(ch.getAttribute("data-proc-key"));
-  for (const ch of Array.from(prevBody.childNodes)) {
-    if (ch.nodeType === 1 && ch.hasAttribute("data-proc-key") && wanted.has(ch.getAttribute("data-proc-key"))) continue;
-    prevBody.removeChild(ch);
-  }
-  let cursor = prevBody.childNodes[0] || null;
-  for (const ch of desired) {
-    if (ch.nodeType === 1 && ch.hasAttribute("data-proc-key")) {
-      const prev = prevProcs.get(ch.getAttribute("data-proc-key"));
-      if (prev && prev.parentNode === prevBody) {
-        if (prev !== cursor) prevBody.insertBefore(prev, cursor);
-        syncProcNode(prev, ch);
-        cursor = prev.nextSibling;
-        continue;
-      }
-    }
-    prevBody.insertBefore(ch, cursor);
-  }
-}
-
-function patchAssistantNode(prev, next) {
-  if (prev.className !== next.className) prev.className = next.className;
-  const pB = directChildByClass(prev, "body"), nB = directChildByClass(next, "body");
-  if (!pB || !nB) return false;
-  reconcileBody(pB, nB);
-  return true;
 }
 
 /** O(1)-prefix in-place chunk patcher: keeps both `.proc` spinners and `.markdown` prefix DOM untouched. */
@@ -1612,9 +1558,8 @@ function patchAssistantChunk(prevNode, chunk, opts) {
   return true;
 }
 
-function refreshCurrentTurn(options) {
-  const opts = options || {};
-  const turns = buildTurns(state.messages);
+function refreshCurrentTurn() {
+  const { turns } = indexMessages();
   const turn = turns[turns.length - 1] || (state.live ? { index: 0, user: null, parts: [] } : null);
   if (!turn) return;
   const focus = captureFocus();
@@ -1623,17 +1568,14 @@ function refreshCurrentTurn(options) {
   const oldFirst = old[0];
   const sameTurn = Boolean(oldFirst) && oldFirst.getAttribute("data-turn") === String(turn.index);
   const keepUser = sameTurn && turn.user && oldFirst.classList.contains("user") ? oldFirst : null;
-  const liveBlocks = opts.liveBlocks !== undefined ? opts.liveBlocks : (state.live ? (state.live.blocks || state.live.content || null) : null);
-  const streaming = Boolean(opts.streaming || (state.streaming && liveBlocks));
+  const liveBlocks = state.live?.blocks || state.live?.content || null;
 
   const ctx = turnContext(turn, {
-    ...opts,
     liveBlocks,
-    streaming,
+    streaming: Boolean(liveBlocks),
     refresh: true,
     processRunning: Boolean(state.streaming),
     skipUser: Boolean(keepUser),
-    skipFork: Boolean(keepUser && streaming),
   });
 
   if (sameTurn && oldFirst.parentNode) {
@@ -1650,7 +1592,6 @@ function refreshCurrentTurn(options) {
       nextNodes.push(u);
     }
 
-    let paired = 0;
     chunks.forEach((chunk, pos) => {
       const isLast = pos === chunks.length - 1;
       const patchOpts = {
@@ -1661,27 +1602,17 @@ function refreshCurrentTurn(options) {
         replyImgHtml: pos === imageAt ? replyImgHtml : "",
         foot: pos === footAt ? foot : null,
       };
-      if (paired < oldAssistants.length) {
-        const prev = oldAssistants[paired++];
-        if (patchAssistantChunk(prev, chunk, patchOpts)) { nextNodes.push(prev); return; }
-        const fresh = document.createElement("div");
-        fresh.className = "msg assistant refresh";
-        fresh.setAttribute("data-turn", String(turn.index));
-        fresh.innerHTML = '<div class="body"></div>';
-        patchAssistantChunk(fresh, chunk, patchOpts);
-        prev.parentNode?.insertBefore(fresh, prev);
-        prev.remove();
-        nextNodes.push(fresh);
-        return;
-      }
+      const prev = oldAssistants[pos];
+      if (prev && patchAssistantChunk(prev, chunk, patchOpts)) { nextNodes.push(prev); return; }
       const fresh = document.createElement("div");
       fresh.className = "msg assistant refresh";
       fresh.setAttribute("data-turn", String(turn.index));
       fresh.innerHTML = '<div class="body"></div>';
       patchAssistantChunk(fresh, chunk, patchOpts);
+      if (prev) { prev.parentNode?.insertBefore(fresh, prev); prev.remove(); }
       nextNodes.push(fresh);
     });
-    for (let i = paired; i < oldAssistants.length; i += 1) oldAssistants[i].remove();
+    for (let i = chunks.length; i < oldAssistants.length; i += 1) oldAssistants[i].remove();
 
     const lastOld = old[old.length - 1];
     const after = lastOld?.nextSibling;
@@ -1753,24 +1684,39 @@ function renderTurnSummary() {
   el.messages.appendChild(node);
 }
 
+// 上次的末轮可能还要撤下「创建分支」。更早的消息只有在分支信息变化时才需重画。
+function firstTurnToRender(thread, forks) {
+  const prev = thread.rendered;
+  if (!prev || isTurnLocked() || state.live) return 0;
+  for (let i = 0; i < prev.last; i++) {
+    const user = thread.turns[i].user?.message;
+    const id = forks.get(user);
+    if (id !== prev.forks.get(user)) return i;
+    if (id && state.branchMap[id] !== prev.branches[id] &&
+        JSON.stringify(state.branchMap[id]) !== JSON.stringify(prev.branches[id])) return i;
+  }
+  return prev.last;
+}
+
 function renderThread() {
-  indexToolResults();
-  el.messages.innerHTML = "";
-  const turns = buildTurns(state.messages);
+  const thread = indexMessages(), forks = forkEntryMap();
+  const { turns } = thread;
+  const start = firstTurnToRender(thread, forks);
+  if (start > 0) {
+    while (el.messages.lastElementChild) {
+      const node = el.messages.lastElementChild;
+      if (node.hasAttribute("data-turn") && Number(node.getAttribute("data-turn")) < start) break;
+      node.remove();
+    }
+    setForkButtonsBusy(false);
+  } else el.messages.innerHTML = "";
   const liveBlocksAll = state.live ? (state.live.blocks || state.live.content || null) : null;
-  // Hoist O(M) metadata once across all turns instead of O(T * M) recomputation per turn.
-  const shared = {
-    forkMap: forkEntryMap(),
-    lasts: lastUserAndAssistant(),
-    locked: isTurnLocked(),
-    toolCallIds: collectToolCallIds(liveBlocksAll),
-  };
   let lastNodes = [];
-  for (let pos = 0; pos < turns.length; pos += 1) {
+  for (let pos = start; pos < turns.length; pos += 1) {
     const isLast = pos === turns.length - 1;
     const liveBlocks = isLast ? liveBlocksAll : null;
     const nodes = turnNodes(turns[pos], turnContext(turns[pos], {
-      shared, liveBlocks, streaming: Boolean(liveBlocks), processRunning: state.streaming && isLast,
+      liveBlocks, streaming: Boolean(liveBlocks), processRunning: state.streaming && isLast,
     }));
     for (const n of nodes) {
       el.messages.appendChild(n);
@@ -1778,23 +1724,23 @@ function renderThread() {
     }
     lastNodes = nodes;
   }
+  thread.rendered = !isTurnLocked() && turns.length ? { last: turns.length - 1, forks, branches: state.branchMap } : null;
   state.lastTurnNodes = lastNodes;
   el.empty.hidden = state.messages.length > 0 || state.streaming;
   renderTurnSummary();
   for (const node of state.optimistic) appendToThread([node], { beforeOptimistic: false });
   updateWorking();
-  renderRail();
+  if (!start) renderRail();
   scrollBottom(true);
 }
 
 const updateRailVisibility = () => el.rail.classList.toggle("tight", el.thread.clientWidth < 860);
 
 function renderRail() {
-  const users = [];
-  state.messages.forEach((m, i) => { if (m.role === "user") users.push(i); });
+  const { users } = indexMessages();
   if (!users.length) { el.rail.hidden = true; el.railTicks.innerHTML = ""; el.railTip.hidden = true; return; }
   el.rail.hidden = false; el.railTip.hidden = true; state.railActive = null;
-  el.railTicks.innerHTML = users.map((i) => `<button class="rail-tick" type="button" data-index="${i}" aria-label="跳转到这条消息"></button>`).join("");
+  el.railTicks.innerHTML = users.map(({ index }) => `<button class="rail-tick" type="button" data-index="${index}" aria-label="跳转到这条消息"></button>`).join("");
   requestAnimationFrame(() => {
     const n = users.length, h = el.railTicks.clientHeight || 0;
     el.railTicks.style.gap = Math.round(n > 1 ? clamp((h - n * 2) / (n - 1), 3, 10) : 8) + "px";
@@ -1864,15 +1810,16 @@ function parseArgs(b) {
   const p = b.argsJson ? parseJson(b.argsJson) : null;
   return p && typeof p === "object" ? p : {};
 }
-function renderLiveNow() {
-  if (!state.live) return;
-  const near = scrollNearBottom();
-  refreshCurrentTurn({ liveBlocks: state.live.blocks || state.live.content, streaming: true });
-  if (near) scrollBottom(true);
-}
 function scheduleLive() {
   if (liveFrame) return;
-  liveFrame = requestAnimationFrame(() => { liveFrame = 0; renderLiveNow(); });
+  liveFrame = requestAnimationFrame(() => {
+    liveFrame = 0;
+    if (!state.live && !state.toolLive.size) return;
+    const near = scrollNearBottom();
+    refreshCurrentTurn();
+    updateWorking();
+    if (near) scrollBottom(true);
+  });
 }
 const dropStream = () => { state.live = null; };
 
@@ -1928,19 +1875,17 @@ function finishLiveRate(message) {
   const rate = state.liveRate;
   if (!rate) return;
   const sec = (Date.now() - rate.startedAt) / 1000;
-  if (out > 0 && sec > 0) rate.final = { tokens: out, rate: out / sec };
+  if (out > 0 && sec > 0) rate.final = out / sec;
 }
 
 function liveTokenRate() {
   const rate = state.liveRate;
   if (!rate) return null;
-  if (rate.final) return { value: rate.final.rate, estimated: false };
+  if (rate.final) return rate.final;
   const now = Date.now(), cutoff = now - RATE_WINDOW_MS, sec = Math.max(Math.min(RATE_WINDOW_MS, now - rate.startedAt), 1) / 1000;
   const sum = (list, head) => { let t = 0; for (let i = head; i < list.length; i += 1) if (list[i].t >= cutoff) t += list[i].tokens; return t; };
-  const real = sum(rate.realSamples, rate.rHead);
-  if (real) return { value: real / sec, estimated: false };
-  const est = sum(rate.samples, rate.sHead);
-  return est ? { value: est / sec, estimated: true } : null;
+  const tokens = sum(rate.realSamples, rate.rHead) || sum(rate.samples, rate.sHead);
+  return tokens ? tokens / sec : null;
 }
 
 function appendToThread(nodes, options = {}) {
@@ -1989,9 +1934,9 @@ function updateWorking() {
   } else if (retryBtn) retryBtn.remove();
   const rateNode = node.querySelector(".working-rate");
   if (rateNode) {
-    const r = state.streaming ? liveTokenRate() : null;
-    rateNode.hidden = !(r && r.value >= 1);
-    rateNode.textContent = r && r.value >= 1 ? Math.round(r.value) + " tok/s" : "";
+    const rate = state.streaming ? liveTokenRate() : null;
+    rateNode.hidden = !(rate >= 1);
+    rateNode.textContent = rate >= 1 ? Math.round(rate) + " tok/s" : "";
   }
   if (el.messages.lastElementChild !== node) el.messages.appendChild(node);
 }
@@ -2115,7 +2060,7 @@ function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
     if (typeof snapshot.hasMore === "boolean" && (!snapshot.limit || snapshot.limit >= state.sessionsLimit)) state.sessionsHasMore = snapshot.hasMore;
   }
   if (state.file) store.setJson("piwebui.last", { file: state.file, id: (state.key || "").replace(/^s:/, "") });
-  updateWorkspace(); renderThread(); renderSessions(); updateChips(); updateStats(); updateSendState(); updateWorking();
+  updateWorkspace(); renderThread(); renderSessions(); updateChips(); updateStats(); updateSendState();
   syncConnectionHint("已连接");
   for (const r of snapshot.pendingUi || []) showUiDialog(r);
 }
@@ -2385,7 +2330,7 @@ async function markSeen(force = false) {
   const id = state.key.replace(/^s:/, "");
   try { await api("/api/session/seen", { key: state.key }); } catch { return; }
   const rt = state.runtime.get(id);
-  if (rt) { rt.unread = false; rt.errored = false; renderSessions(); }
+  if (rt?.unread || rt?.errored) { rt.unread = false; rt.errored = false; renderSessions(); }
 }
 
 let resyncPending = null;
@@ -2410,13 +2355,13 @@ async function resync() {
 
 async function refreshForkMessages() {
   if (!state.key) return;
-  const expectedKey = state.key, epoch = state.sessionEpoch;
-  try {
-    const data = await api("/api/fork-messages", { key: expectedKey });
-    if (state.key !== expectedKey || state.sessionEpoch !== epoch) return;
+  const { key, sessionEpoch, messages } = state;
+  const data = await api("/api/fork-messages", { key }).catch(() => null);
+  if (state.key !== key || state.sessionEpoch !== sessionEpoch || state.messages !== messages || state.streaming) return;
+  if (data) {
     state.forkMessages = data.forkMessages || [];
     if (data.branchMap && typeof data.branchMap === "object") state.branchMap = data.branchMap;
-  } catch { if (state.key !== expectedKey || state.sessionEpoch !== epoch) return; }
+  }
   renderThread();
 }
 
@@ -2462,12 +2407,12 @@ async function withForkLock(fn, { wake = true } = {}) {
 
 async function startEdit(entryId) {
   if (state.forkBusy || !state.file || !state.key) return toast(state.file ? "正在处理上一次操作" : "当前会话还没有保存，无法编辑", "error");
-  if (isTurnLocked()) return toast(turnLockTitle("当前对话还在进行或等待确认，结束后再试"), "error");
+  if (isTurnLocked()) return toast(TURN_LOCK_TITLE, "error");
   await withForkLock(async () => {
     try {
       const data = await api("/api/session/branch", { key: state.key, file: state.file, mode: "preview", entryId, from: "user" });
       const prompt = data.prompt || {};
-      state.pendingEdit = { entryId: data.entryId || entryId, file: state.file, key: state.key, images: prompt.images || [] };
+      state.pendingEdit = { entryId: data.entryId || entryId, file: state.file, key: state.key };
       fillComposer(visiblePromptText(prompt.text || ""), prompt.images || []);
       renderPendingEditHint();
       toast("原文已放回输入框。不发送就不会改动当前对话");
@@ -2479,7 +2424,7 @@ async function commitPendingEdit() {
   const pending = state.pendingEdit;
   if (!pending) return;
   if (state.forkBusy) return toast("正在处理上一次操作", "error");
-  if (isTurnLocked()) return toast(turnLockTitle("当前对话还在进行或等待确认，结束后再试"), "error");
+  if (isTurnLocked()) return toast(TURN_LOCK_TITLE, "error");
   await withForkLock(async () => {
     if (state.attachments.some((i) => i.kind === "file" && i.status !== "ready")) return toast("还有文件正在上传或失败，请处理后再发送", "error");
     const text = el.input.value.trim();
@@ -2514,18 +2459,18 @@ async function commitPendingEdit() {
   });
 }
 
-function confirmRetry(entryId, from) {
-  if (isTurnLocked()) return toast(turnLockTitle("当前对话还在进行或等待确认，结束后再试"), "error");
+function confirmRetry(entryId) {
+  if (isTurnLocked()) return toast(TURN_LOCK_TITLE, "error");
   openModal({
     title: "重新生成",
     body: "<p>会保留现在的对话和原来的回答，在同一个会话里按原来的请求再生成一遍。</p><p>重新生成会重新执行任务；已修改文件不会自动回滚。</p>",
-    actions: [{ label: "取消" }, { label: "重新生成", kind: "primary", onClick: () => runSessionBranch("retry", entryId, from) }],
+    actions: [{ label: "取消" }, { label: "重新生成", kind: "primary", onClick: () => runSessionBranch("retry", entryId, "assistant") }],
   });
 }
 
 async function runSessionBranch(mode, entryId, from) {
   if (state.forkBusy || !state.file) return toast(state.file ? "正在处理上一次操作" : "当前会话还没有保存，无法继续", "error");
-  if (isTurnLocked()) return toast(turnLockTitle("当前对话还在进行或等待确认，结束后再试"), "error");
+  if (isTurnLocked()) return toast(TURN_LOCK_TITLE, "error");
   await withForkLock(async () => {
     const seq = nextSessionsSeq();
     try {
@@ -2562,7 +2507,7 @@ async function switchBranch(leafId) {
 function handleForkAction(act, button) {
   const id = button?.getAttribute("data-entry-id");
   if (act === "edit-user") void startEdit(id);
-  else if (act === "retry-user" || act === "retry-bot") confirmRetry(id, act === "retry-user" ? "user" : "assistant");
+  else if (act === "retry-bot") confirmRetry(id);
   else if (act === "branch-user") void runSessionBranch("fork", id, "user");
   else if (act === "clone-bot") void runSessionBranch("clone", id, "assistant");
 }
@@ -2665,7 +2610,9 @@ function registerServiceWorker() {
   }
 }
 
+let statsTimer;
 async function refreshStats() {
+  clearTimeout(statsTimer);
   if (!state.key) return;
   const expectedKey = state.key, epoch = state.sessionEpoch;
   try {
@@ -2676,6 +2623,7 @@ async function refreshStats() {
 }
 
 async function refreshSessions() {
+  if (state.statusRefreshTimer) { clearTimeout(state.statusRefreshTimer); state.statusRefreshTimer = 0; }
   const seq = nextSessionsSeq();
   try {
     const data = await api("/api/sessions", { limit: state.sessionsLimit, include: state.file ? [state.file] : [] });
@@ -2725,7 +2673,7 @@ function handleEvent(event) {
       break;
     case "tool_execution_update":
       state.toolLive.set(event.toolCallId, { partial: true, content: event.partialResult?.content || [] });
-      updateToolDom();
+      scheduleLive();
       break;
     case "tool_execution_end":
       state.toolLive.delete(event.toolCallId);
@@ -2743,7 +2691,6 @@ function handleEvent(event) {
       const notifyDone = shouldNotifyDone(state.task);
       if (notifyDone) playDoneSound();
       syncTurnFilesFromTask();
-      state.turnSummary = buildTurnSummary();
       renderSessions(); markSeen(); refreshStats(); refreshSessions(); refreshForkMessages();
       if (notifyDone) maybeNotifyDone();
       break;
@@ -2789,7 +2736,6 @@ function applyLiveUpdate(u) {
     blocks[i].id = u.toolCall.id || blocks[i].id; blocks[i].name = u.toolCall.name || blocks[i].name; blocks[i].arguments = u.toolCall.arguments || {};
   }
   scheduleLive();
-  updateWorking();
 }
 
 function finishMessage(message) {
@@ -2797,17 +2743,22 @@ function finishMessage(message) {
   if (message.role === "assistant") {
     state.live = null; state.messages.push(message); refreshCurrentTurn(); el.empty.hidden = true;
     if (!contentBlocks(message).some((b) => b?.type === "toolCall")) collapseTools();
-    scrollBottom(); refreshStats();
+    scrollBottom();
+    // 正常结束时紧接着会收到 agent_settled，由它立即刷新。长任务中途仍更新用量。
+    clearTimeout(statsTimer);
+    const { key, sessionEpoch } = state;
+    statsTimer = setTimeout(() => {
+      if (state.key === key && state.sessionEpoch === sessionEpoch) refreshStats();
+    }, 150);
   } else if (message.role === "user") {
     const settled = settleOptimisticUser(message);
     if (!settled && !state.replaying) consumeQueued(textOf(message));
     state.messages.push(message);
-    const turns = buildTurns(state.messages), turn = turns[turns.length - 1];
+    const { turns } = indexMessages(), turn = turns[turns.length - 1];
     const nodes = turn ? turnNodes(turn, turnContext(turn)) : [];
     appendToThread(nodes); state.lastTurnNodes = nodes; el.empty.hidden = true; renderRail(); scrollBottom();
   } else if (message.role === "toolResult") {
     state.messages.push(message);
-    if (message.toolCallId) state.toolResults.set(message.toolCallId, { content: message.content, isError: message.isError, durationMs: message.durationMs, done: true });
     refreshCurrentTurn(); scrollBottom();
   }
 }
@@ -2866,8 +2817,8 @@ function queueSummary(raw) {
 
 function queueItems() {
   return [
-    ...state.queued.followUp.map((raw) => ({ raw, kind: "followUp", local: false })),
-    ...state.queued.local.map((i) => ({ raw: i.raw, kind: "followUp", local: true, pending: i.pending })),
+    ...state.queued.followUp.map((raw) => ({ raw, kind: "followUp" })),
+    ...state.queued.local.map((i) => ({ raw: i.raw, kind: "followUp", pending: i.pending })),
   ];
 }
 
@@ -2898,17 +2849,17 @@ function renderQueue() {
 function clearQueued() { state.queued.steering = []; state.queued.followUp = []; state.queued.local = []; state.queued.images = []; renderQueue(); }
 
 function addLocalQueued(raw, images) {
-  const item = { id: "q" + (++state.queueSeq), raw, images: (images || []).slice(), pending: null };
+  const item = { raw, images: (images || []).slice(), pending: null };
   state.queued.local.push(item);
   if (item.images.length) state.queued.images.push({ raw, images: item.images });
   renderQueue();
   return item;
 }
 
-function removeLocalQueued(item, keepImages = false) {
+function removeLocalQueued(item) {
   const i = state.queued.local.indexOf(item);
   if (i !== -1) state.queued.local.splice(i, 1);
-  if (!keepImages && item?.images?.length) dropQueuedImages(item.raw);
+  if (item?.images?.length) dropQueuedImages(item.raw);
   renderQueue();
 }
 
@@ -3123,7 +3074,7 @@ function addFiles(files) {
   for (const file of list.slice(0, room)) {
     if (isInlineImageFile(file)) {
       if (file.size > 8 * 1024 * 1024) { toast("图片过大（上限 8MB）：" + file.name, "error"); continue; }
-      const slot = { kind: "image", id: Math.random().toString(36).slice(2), name: file.name || "image", mime: file.type || "image/png", data: "", url: "" };
+      const slot = { kind: "image", name: file.name || "image", mime: file.type || "image/png", data: "", url: "" };
       state.attachments.push(slot);
       const reader = new FileReader();
       reader.onload = () => {
@@ -3136,7 +3087,7 @@ function addFiles(files) {
       continue;
     }
     if (file.size > 20 * 1024 * 1024) { toast("文件过大（上限 20MB）：" + file.name, "error"); continue; }
-    const item = { kind: "file", id: Math.random().toString(36).slice(2), name: file.name || "file", size: file.size, status: "uploading", error: "", storedPath: "", relativePath: "", note: "", abort: null };
+    const item = { kind: "file", name: file.name || "file", size: file.size, status: "uploading", error: "", storedPath: "", note: "", abort: null };
     state.attachments.push(item); renderAttachments(); uploadWorkspaceFile(file, item);
   }
 }
@@ -3149,7 +3100,7 @@ async function uploadWorkspaceFile(file, item) {
     const data = await res.json().catch(() => ({}));
     if (item.abort !== ctrl) return;
     if (!res.ok) throw new Error(data.error || "上传失败");
-    Object.assign(item, { status: "ready", storedPath: data.path, relativePath: data.relativePath || "", size: data.size ?? file.size, note: data.note || "", name: data.name || item.name });
+    Object.assign(item, { status: "ready", storedPath: data.path, size: data.size ?? file.size, note: data.note || "", name: data.name || item.name });
   } catch (e) {
     if (e.name === "AbortError" || item.abort !== ctrl) return;
     item.status = "error"; item.error = e.message || "上传失败";
@@ -3174,8 +3125,8 @@ function updateSlash() {
     ...cmds.map((c) => ({ label: "/" + c.name, sub: c.description || "", badge: c.source === "skill" ? "技能" : c.source === "prompt" ? "模板" : "扩展", onClick: () => { el.input.value = "/" + c.name + " "; autosize(); closeSlash(); el.input.focus(); updateSendState(); } })),
   ].slice(0, 9);
   if (!menu.length) { if (state.slash) closeSlash(); return; }
-  openMenu(el.composer, menu, { align: "left", preferUp: true, slash: true });
-  state.slash = { items: menu, index: 0 };
+  openMenu(el.composer, menu, { align: "left", preferUp: true });
+  state.slash = { index: 0 };
   el.menuLayer.querySelector(".menu-item")?.classList.add("active");
 }
 
@@ -3318,14 +3269,16 @@ const MODEL_PREF_KEY = "piwebui.model", THINK_PREF_KEY = "piwebui.thinkingLevel"
 const readModelPref = () => { const p = store.json(MODEL_PREF_KEY); return p?.provider && p?.id ? p : null; };
 const writeModelPref = (m) => { if (m?.provider && m?.id) store.setJson(MODEL_PREF_KEY, { provider: m.provider, id: m.id }); };
 
-async function refreshThinkingLevels() {
-  const { key, model } = state;
+async function refreshModelSettings() {
+  const { key, model, sessionEpoch } = state;
   try {
-    const snapshot = await api("/api/session/snapshot", { key });
-    if (state.key !== key || state.model !== model) return;
+    const snapshot = await api("/api/session/snapshot", { key, modelOnly: true });
+    if (state.key !== key || state.model !== model || state.sessionEpoch !== sessionEpoch) return;
     state.thinkingLevels = snapshot.thinkingLevels || ["off"];
     // 切换模型后，pi 可能会把原来的强度调整到新模型支持的档位。
     state.thinkingLevel = snapshot.state?.thinkingLevel || "off";
+    state.stats = snapshot.stats || {};
+    updateStats();
   } catch { /* 保留上次读取的设置 */ }
 }
 
@@ -3338,7 +3291,7 @@ async function applySavedDefaults() {
     try {
       const r = await api("/api/command", { key, command: { type: "set_model", provider: w.provider, modelId: w.id } });
       if (state.key !== key) return;
-      if (r.success !== false) { state.model = r.data?.id ? r.data : w; await refreshThinkingLevels(); await refreshStats(); }
+      if (r.success !== false) { state.model = r.data?.id ? r.data : w; await refreshModelSettings(); }
     } catch { /* keep default */ }
   }
   if (state.key !== key) return;
@@ -3360,9 +3313,9 @@ async function selectModel(model) {
     if (state.key !== key) return;
     if (r.success === false) return toast("切换模型失败：" + (r.error || "pi 拒绝了该模型"), "error");
     state.model = r.data?.id ? r.data : model; writeModelPref(state.model);
-    await refreshThinkingLevels();
+    await refreshModelSettings();
     if (state.key !== key) return;
-    updateChips(); void refreshStats();
+    updateChips();
     toast("已切换到 " + (state.model.name || state.model.id));
   } catch (e) { toast("切换模型失败：" + e.message, "error"); }
 }
@@ -4019,20 +3972,22 @@ function initSidebarResizer() {
   el.resizer.addEventListener("dblclick", () => { el.app.style.setProperty("--sidebar-w", "248px"); store.set("piwebui.sidebarWidth", "248"); renderRail(); });
 }
 
-function renderSuggestions() {
+function applyTemplates(data) {
+  state.templates = Array.isArray(data.templates) ? data.templates : [];
   if (!el.suggestions) return;
-  el.suggestions.innerHTML = (state.templates || []).slice(0, 8).map((i) =>
+  el.suggestions.innerHTML = state.templates.slice(0, 8).map((i) =>
     `<button type="button" data-suggest="${escapeHtml(i.prompt || "")}" title="${escapeHtml(i.prompt || "")}">${escapeHtml(i.title || i.prompt || "常用任务")}</button>`
   ).join("") + '<button type="button" class="suggest-manage" data-manage-templates>管理常用</button>';
 }
 
-async function loadTemplates() {
+async function loadTemplates(manage = false) {
+  const workspace = state.workspace;
   try {
     const d = await api("/api/templates");
-    state.templates = Array.isArray(d.templates) ? d.templates : [];
-    state.templatesCustomized = Boolean(d.customized);
-    renderSuggestions();
-  } catch { /* keep current */ }
+    if (workspace !== state.workspace) return;
+    applyTemplates(d);
+    if (manage) openTemplateManager();
+  } catch (e) { if (manage) toast("读取常用任务失败：" + e.message, "error"); }
 }
 
 function applyTemplatePrompt(prompt) {
@@ -4040,21 +3995,20 @@ function applyTemplatePrompt(prompt) {
 }
 
 async function submitTemplate(body, modal) {
+  const workspace = state.workspace;
   try {
     const d = await api("/api/templates", body);
-    state.templates = Array.isArray(d.templates) ? d.templates : []; state.templatesCustomized = Boolean(d.customized);
-    renderSuggestions(); modal?.close();
+    if (workspace !== state.workspace) return;
+    applyTemplates(d);
+    modal?.close();
     toast(body.action === "delete" ? "已删除" : body.action === "reset" ? "已恢复默认" : "已保存");
     openTemplateManager();
   } catch (e) { toast("保存常用任务失败：" + e.message, "error"); }
 }
 
-async function openTemplateManager() {
-  let d;
-  try { d = await api("/api/templates"); } catch (e) { return toast("读取常用任务失败：" + e.message, "error"); }
-  state.templates = Array.isArray(d.templates) ? d.templates : []; state.templatesCustomized = Boolean(d.customized); renderSuggestions();
+function openTemplateManager() {
   const rows = state.templates.map((i, idx) =>
-    `<div class="tpl-row" data-tpl-index="${idx}"><div class="tpl-main"><b>${escapeHtml(i.title)}</b><span class="tpl-scope">${i.scope === "global" ? "全部项目" : "仅当前项目"}</span><p>${escapeHtml(String(i.prompt || "").slice(0, 120))}</p></div>` +
+    `<div class="tpl-row"><div class="tpl-main"><b>${escapeHtml(i.title)}</b><span class="tpl-scope">${i.scope === "global" ? "全部项目" : "仅当前项目"}</span><p>${escapeHtml(String(i.prompt || "").slice(0, 120))}</p></div>` +
     `<button type="button" class="tpl-op" data-tpl-edit="${idx}">编辑</button><button type="button" class="tpl-op danger" data-tpl-del="${idx}">删除</button></div>`
   ).join("");
   const modal = openModal({
@@ -4394,7 +4348,7 @@ function bindEvents() {
   });
   renderQueue();
   el.suggestions.addEventListener("click", (e) => {
-    if (e.target.closest("[data-manage-templates]")) return openTemplateManager();
+    if (e.target.closest("[data-manage-templates]")) return loadTemplates(true);
     const b = e.target.closest("[data-suggest]");
     if (b) { el.input.value = b.getAttribute("data-suggest"); autosize(); updateSendState(); el.input.focus(); }
   });
@@ -4460,11 +4414,11 @@ function bindEvents() {
     const action = e.target.closest("[data-act]");
     if (!action) return;
     const act = action.getAttribute("data-act");
-    if (["edit-user", "retry-user", "retry-bot", "branch-user", "clone-bot"].includes(act)) return handleForkAction(act, action);
+    if (["edit-user", "retry-bot", "branch-user", "clone-bot"].includes(act)) return handleForkAction(act, action);
     const node = action.closest(".msg");
     if (!node) return;
     let text = "";
-    if (act === "copy-user-full") text = typeof node.__rawText === "string" ? node.__rawText : "";
+    if (act === "copy-user-full") text = typeof node.__copyText === "string" ? node.__copyText : "";
     else if (node.classList.contains("user")) text = userVisibleText(node);
     else {
       const bubble = node.querySelector(".bubble");
@@ -4745,7 +4699,7 @@ async function loadAppAfterAuth() {
       workspaceLocked: Boolean(boot.workspaceLocked),
       allowedWorkspaces: Array.isArray(boot.allowedWorkspaces) ? boot.allowedWorkspaces : [],
       guestWorkspacesEnabled: Boolean(boot.guestWorkspacesEnabled),
-      platform: boot.platform || "", canNativePick: Boolean(boot.canNativePick), authEnabled: Boolean(boot.authEnabled),
+      canNativePick: Boolean(boot.canNativePick), authEnabled: Boolean(boot.authEnabled),
       piVersion: boot.piVersion || "", sessions: applySessionList(boot.sessions || []), sessionsHasMore: Boolean(boot.hasMore),
     });
     if (state.workspace && !state.workspaceLocked) rememberWorkspace(state.workspace);

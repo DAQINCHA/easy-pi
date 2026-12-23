@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkProperty, checkPropertyAsync, gen } from "./helpers/pbt.mjs";
+import { checkProperty, gen } from "./helpers/pbt.mjs";
 import {
   activeBranch,
   buildHtmlExport,
@@ -260,7 +260,6 @@ describe("PBT — Domain A: Session Tree, Active Branch, History, Sessions, Temp
       const origState = process.env.EASY_PI_STATE_DIR;
       process.env.EASY_PI_STATE_DIR = stateDir;
       try {
-        // Cache-busting query imports fresh module instance bound to temp STATE_DIR
         const mod = await import(`../lib/templates.js?pbt=${Date.now()}_${Math.random()}`);
         const wsA = join(dir, "wsA");
         const wsB = join(dir, "wsB");
