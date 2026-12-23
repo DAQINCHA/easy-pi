@@ -7,14 +7,20 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
     let window: NSWindow
     private(set) var webView: WKWebView!
     private(set) var host: HostProfile
+    private(set) var isChoosingHost = false
 
+    var onLocal: ((ShellWindowController) -> Void)?
+    var onRemote: ((ShellWindowController, NSButton) -> Void)?
     var onRetry: ((ShellWindowController) -> Void)?
     var onRequestHostMenu: ((ShellWindowController) -> NSMenu)?
     var onBecomeKey: ((ShellWindowController) -> Void)?
     var onClose: ((ShellWindowController) -> Void)?
 
     private let overlay = NSView()
-    private let statusLabel = NSTextField(wrappingLabelWithString: "正在启动 pi 服务…")
+    private let welcome = NSStackView()
+    private let issueRow = NSStackView()
+    private var localIssue: String?
+    private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let spinner = NSProgressIndicator()
     private let retryButton = NSButton(title: "重试", target: nil, action: nil)
     private let switchHostButton = NSButton(title: "切换设备…", target: nil, action: nil)
@@ -85,6 +91,10 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
     }
 
     func setHost(_ nextHost: HostProfile) {
+        if appURL != nil {
+            appURL = nil
+            webView.stopLoading()
+        }
         host = nextHost
         updateWindowTitle()
     }
@@ -311,7 +321,8 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
         buttonRow.isHidden = true
         buttonRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let stack = NSStackView(views: [spinner, statusLabel, buttonRow])
+        buildWelcome()
+        let stack = NSStackView(views: [welcome, spinner, statusLabel, buttonRow])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 14
@@ -342,7 +353,73 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
         window.contentView = container
     }
 
+    private func buildWelcome() {
+        let icon = NSImageView(image: NSApp.applicationIconImage)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.widthAnchor.constraint(equalToConstant: 88).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 88).isActive = true
+        let title = NSTextField(labelWithString: "Easy-Pi")
+        title.font = .systemFont(ofSize: 24, weight: .semibold)
+        let local = DeviceChoiceButton(symbol: "desktopcomputer", name: "使用这台 Mac",
+                                       detail: "用本机的 pi 处理这台电脑上的项目",
+                                       target: self, action: #selector(chooseLocal))
+        let remote = DeviceChoiceButton(symbol: "network", name: "连接远程设备",
+                                        detail: "使用另一台电脑上的 pi 和项目",
+                                        target: self, action: #selector(chooseRemote(_:)))
+
+        let notice = NSTextField(labelWithString: "这台 Mac 暂时无法运行 pi")
+        notice.textColor = .secondaryLabelColor
+        notice.font = .systemFont(ofSize: 12)
+        let details = NSButton(title: "查看原因", target: self, action: #selector(showLocalIssue))
+        details.bezelStyle = .inline
+        details.controlSize = .small
+        issueRow.orientation = .horizontal
+        issueRow.alignment = .centerY
+        issueRow.addArrangedSubview(notice)
+        issueRow.addArrangedSubview(details)
+
+        welcome.orientation = .vertical
+        welcome.alignment = .centerX
+        welcome.spacing = 10
+        for view in [icon, title, local, remote, issueRow] as [NSView] { welcome.addArrangedSubview(view) }
+        welcome.setCustomSpacing(24, after: title)
+        welcome.setCustomSpacing(16, after: remote)
+        welcome.isHidden = true
+    }
+
+    func showWelcome(localIssue: String? = nil) {
+        setHost(.localDefault)
+        // 删除当前设备或本机启动失败后，断开遮罩后面旧页面的连接。
+        if webView.url != nil { webView.loadHTMLString("", baseURL: nil) }
+        self.localIssue = localIssue
+        issueRow.isHidden = localIssue == nil
+        isChoosingHost = true
+        welcome.isHidden = false
+        spinner.stopAnimation(nil)
+        spinner.isHidden = true
+        statusLabel.isHidden = true
+        buttonRow.isHidden = true
+        dragStrip.isHidden = false
+        dragStrip.hotRects = []
+        overlay.isHidden = false
+    }
+
+    @objc private func chooseLocal() { onLocal?(self) }
+    @objc private func chooseRemote(_ sender: NSButton) { onRemote?(self, sender) }
+
+    @objc private func showLocalIssue() {
+        guard let localIssue else { return }
+        let alert = NSAlert()
+        alert.messageText = "无法在这台 Mac 上运行 pi"
+        alert.informativeText = localIssue
+        alert.addButton(withTitle: "知道了")
+        alert.beginSheetModal(for: window, completionHandler: nil)
+    }
+
     func showStarting() {
+        isChoosingHost = false
+        welcome.isHidden = true
+        statusLabel.isHidden = false
         statusLabel.stringValue = host.isLocal ? "正在启动本机 pi 服务…" : "正在连接 \(host.name)（\(host.urlString)）…"
         statusLabel.textColor = .secondaryLabelColor
         buttonRow.isHidden = true
@@ -352,6 +429,7 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
     }
 
     func showFailure(_ message: String) {
+        guard !isChoosingHost else { return }
         spinner.stopAnimation(nil)
         spinner.isHidden = true
         statusLabel.stringValue = message
@@ -373,6 +451,7 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
     }
 
     func reload() {
+        guard !isChoosingHost else { return }
         if webView.url == nil || !overlay.isHidden { onRetry?(self) } else { webView.reload() }
     }
 
@@ -386,6 +465,9 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if appURL == nil, navigationAction.request.url?.absoluteString == "about:blank" {
+            decisionHandler(.allow); return
+        }
         if navigationAction.shouldPerformDownload { decisionHandler(.download); return }
         if let frame = navigationAction.targetFrame, !frame.isMainFrame, navigationAction.request.url?.scheme?.lowercased() == "about" {
             decisionHandler(.allow); return
@@ -405,10 +487,12 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let url = webView.url, isAppURL(url) else { return }
         NSLog("[easy-pi-shell] 页面已载入：%@", webView.url?.absoluteString ?? "")
         webView.evaluateJavaScript(shellStyleJS()) { [weak self] _, error in
+            guard let self, self.isAppURL(url) else { return }
             if let error { NSLog("[easy-pi-shell] 样式注入失败：%@", error.localizedDescription) }
-            self?.overlay.isHidden = true
+            self.overlay.isHidden = true
         }
     }
 
@@ -416,7 +500,7 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { reportLoadFailure(error) }
 
     private func reportLoadFailure(_ error: Error) {
-        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        guard appURL != nil, (error as NSError).code != NSURLErrorCancelled else { return }
         NSLog("[easy-pi-shell] 页面载入失败：%@", error.localizedDescription)
         showFailure(
             host.isLocal
@@ -479,6 +563,82 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
             index += 1
         }
         return candidate
+    }
+}
+
+/// 整行是一个原生按钮，键盘焦点、读屏和点击区域一致。
+private final class DeviceChoiceButton: NSButton {
+    private var hovered = false { didSet { needsDisplay = true } }
+
+    init(symbol: String, name: String, detail: String, target: AnyObject, action: Selector) {
+        super.init(frame: .zero)
+        self.target = target
+        self.action = action
+        title = ""
+        isBordered = false
+        focusRingType = .exterior
+        setAccessibilityLabel(name)
+        setAccessibilityHelp(detail)
+
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        icon.symbolConfiguration = .init(pointSize: 22, weight: .regular)
+        icon.contentTintColor = .labelColor
+        let heading = NSTextField(labelWithString: name)
+        heading.font = .systemFont(ofSize: 15, weight: .semibold)
+        let caption = NSTextField(labelWithString: detail)
+        caption.font = .systemFont(ofSize: 12)
+        caption.textColor = .secondaryLabelColor
+        let text = NSStackView(views: [heading, caption])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 4
+        let arrow = NSImageView()
+        arrow.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
+        arrow.symbolConfiguration = .init(pointSize: 12, weight: .medium)
+        arrow.contentTintColor = .secondaryLabelColor
+        for view in [icon, text, arrow] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+            view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
+        }
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 388),
+            heightAnchor.constraint(equalToConstant: 74),
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            icon.widthAnchor.constraint(equalToConstant: 32),
+            text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 14),
+            text.trailingAnchor.constraint(lessThanOrEqualTo: arrow.leadingAnchor, constant: -10),
+            arrow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18)
+        ])
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeInKeyWindow],
+                                       owner: self, userInfo: nil))
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+
+    private var outline: NSBezierPath {
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14)
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { outline.fill() }
+    override func draw(_ dirtyRect: NSRect) {
+        let shape = outline
+        let pressed = cell?.isHighlighted == true
+        NSColor.controlBackgroundColor.setFill()
+        shape.fill()
+        if hovered || pressed {
+            NSColor.controlAccentColor.withAlphaComponent(pressed ? 0.15 : 0.06).setFill()
+            shape.fill()
+        }
+        (hovered || pressed ? NSColor.controlAccentColor.withAlphaComponent(0.55) : NSColor.separatorColor).setStroke()
+        shape.stroke()
     }
 }
 

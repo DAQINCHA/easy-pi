@@ -13,7 +13,8 @@ enum HostKind: String, Codable {
 }
 
 struct HostProfile: Codable, Equatable {
-    static let localId = "local"
+    // 旧版启动前就会写入 "local"，即使从未成功连接。本机就绪后才记录新 ID。
+    static let localId = "local-ready"
     static let localDefault = HostProfile(id: localId, name: "本机", kind: .local, urlString: "")
 
     var id: String
@@ -77,13 +78,9 @@ final class HostStore {
         }
     }
 
-    func activeHost() -> HostProfile {
-        let hosts = loadHosts()
-        if let savedId = defaults.string(forKey: Self.activeHostIdKey),
-           let matched = hosts.first(where: { $0.id == savedId }) {
-            return matched
-        }
-        return HostProfile.localDefault
+    func activeHost() -> HostProfile? {
+        guard let savedId = defaults.string(forKey: Self.activeHostIdKey) else { return nil }
+        return loadHosts().first { $0.id == savedId }
     }
 
     func setActiveHostId(_ id: String) {
@@ -121,7 +118,7 @@ final class HostStore {
     func removeRemote(id: String) {
         saveRemotes(loadHosts().filter { !$0.isLocal && $0.id != id })
         if defaults.string(forKey: Self.activeHostIdKey) == id {
-            setActiveHostId(HostProfile.localId)
+            defaults.removeObject(forKey: Self.activeHostIdKey)
         }
     }
 

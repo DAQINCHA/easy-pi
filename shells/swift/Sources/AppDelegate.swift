@@ -29,11 +29,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMenu()
         installSignalHandlers()
         let initialHost = resolveInitialHost()
-        openWindow(for: initialHost, isPrimary: true, remember: initialHost.id != "env-remote")
+        openWindow(for: initialHost, isPrimary: true, remember: false)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func resolveInitialHost() -> HostProfile {
+    private func resolveInitialHost() -> HostProfile? {
         let env = ProcessInfo.processInfo.environment
         if let raw = env["PI_REMOTE_URL"], let url = HostStore.normalizeURL(raw) {
             let label = (env["PI_REMOTE_NAME"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -48,8 +48,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return controllers.first
     }
 
-    private func openWindow(for host: HostProfile, isPrimary: Bool = false, remember: Bool = true) {
-        let controller = ShellWindowController(host: host, isPrimaryWindow: isPrimary)
+    private func openWindow(for host: HostProfile?, isPrimary: Bool = false, remember: Bool = true) {
+        let controller = ShellWindowController(host: host ?? .localDefault, isPrimaryWindow: isPrimary)
+        controller.onLocal = { [weak self] target in self?.connect(controller: target, to: .localDefault, remember: true) }
+        controller.onRemote = { [weak self] target, button in self?.chooseRemote(for: target, from: button) }
         controller.onRetry = { [weak self] target in self?.connect(controller: target, to: target.host, remember: false) }
         controller.onRequestHostMenu = { [weak self] target in self?.makeHostMenu(for: target, includeShortcuts: false) ?? NSMenu() }
         controller.onBecomeKey = { [weak self] target in self?.lastActiveController = target; self?.rebuildHostsMenu() }
@@ -63,28 +65,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         controllers.append(controller)
         lastActiveController = controller
+        if host == nil { controller.showWelcome() }
         controller.window.makeKeyAndOrderFront(nil)
         controller.alignTrafficLights()
-        connect(controller: controller, to: host, remember: remember)
+        if let host { connect(controller: controller, to: host, remember: remember) }
     }
 
     private func connect(controller: ShellWindowController, to host: HostProfile, remember: Bool) {
         controller.setHost(host)
-        if remember && host.id != "env-remote" { store.setActiveHostId(host.id) }
-        rebuildHostsMenu()
         controller.showStarting()
+        rebuildHostsMenu()
 
         if host.isLocal {
             let expectedId = host.id
             ensureLocalServer { [weak self, weak controller] result in
-                guard let self, let controller, controller.host.id == expectedId else { return }
+                guard let self, let controller, !controller.isChoosingHost, controller.host.id == expectedId else { return }
                 switch result {
                 case .ready:
-                    if let url = self.localServer?.baseURL { controller.load(url) }
-                    else { controller.showFailure("本机服务地址无效，请重试。") }
+                    guard let url = self.localServer?.baseURL else {
+                        controller.showWelcome(localIssue: "本机服务地址无效，请重试。")
+                        self.rebuildHostsMenu()
+                        return
+                    }
+                    if remember { self.store.setActiveHostId(host.id) }
+                    controller.load(url)
                 case .failed(let message):
-                    NSLog("[easy-pi-shell] 本机服务启动失败：%@", message)
-                    controller.showFailure(message)
+                    controller.showWelcome(localIssue: message)
+                    self.rebuildHostsMenu()
                 }
             }
             return
@@ -94,17 +101,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.showFailure("设备「\(host.name)」的地址无效：\(host.urlString)\n\n请在「设备 → 编辑 / 删除远程设备」中修正地址。")
             return
         }
-        NSLog("[easy-pi-shell] 连接远程设备：%@ -> %@", host.name, remoteURL.absoluteString)
+        if remember && host.id != "env-remote" { store.setActiveHostId(host.id) }
         controller.load(remoteURL)
     }
 
     private func ensureLocalServer(completion: @escaping (ServerStartResult) -> Void) {
+        if localServerStarting { localServerWaiters.append(completion); return }
         if let server = localServer, (server.isProcessRunning || localServerReady) {
             completion(.ready); return
         }
-        if localServerStarting { localServerWaiters.append(completion); return }
         guard let directory = resolveLocalDirectory() else {
-            completion(.failed("未指定本机 easy-pi 项目目录。\n\n你可以点「切换设备…」直接连接局域网或 Tailscale 上的远程服务器，或在顶栏菜单「设备 → 指定本机项目目录…」重新选择。"))
+            completion(.failed("未指定本机 easy-pi 项目目录。请从「设备」菜单指定本机项目目录，或选择「连接远程设备」。"))
             return
         }
         NSLog("[easy-pi-shell] 本机服务目录：%@", directory.path)
@@ -236,7 +243,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func populateHostMenu(_ menu: NSMenu, for target: ShellWindowController?, includeShortcuts: Bool) {
         menu.removeAllItems()
         let hosts = store.loadHosts()
-        let currentHost = (target ?? activeController())?.host
+        let current = target ?? activeController()
+        let currentHost = current?.isChoosingHost == true ? nil : current?.host
 
         for (index, host) in hosts.enumerated() {
             let key = includeShortcuts && index < 9 ? "\(index + 1)" : ""
@@ -307,6 +315,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         presentHostEditor(existing: nil, targetWindow: (sender.representedObject as? ShellWindowController) ?? activeController())
     }
 
+    private func chooseRemote(for controller: ShellWindowController, from button: NSButton) {
+        let remotes = store.loadHosts().filter { !$0.isLocal }
+        guard !remotes.isEmpty else {
+            presentHostEditor(existing: nil, targetWindow: controller)
+            return
+        }
+        let menu = NSMenu()
+        for host in remotes {
+            let item = menuItem(host.name, action: #selector(switchHostMenuItem(_:)), target: self,
+                                represented: HostMenuPayload(controller: controller, host: host))
+            item.toolTip = host.urlString
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(menuItem("添加远程设备…", action: #selector(addRemoteHostMenuItem(_:)),
+                              target: self, represented: controller))
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.isFlipped ? button.bounds.height + 4 : -4), in: button)
+    }
+
     @objc private func editRemoteHostMenuItem(_ sender: NSMenuItem) {
         guard let payload = sender.representedObject as? HostMenuPayload else { return }
         presentHostEditor(existing: payload.host, targetWindow: payload.controller ?? activeController())
@@ -325,7 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         store.removeRemote(id: host.id)
         for controller in controllers where controller.host.id == host.id {
-            connect(controller: controller, to: HostProfile.localDefault, remember: true)
+            controller.showWelcome()
         }
         rebuildHostsMenu()
     }
@@ -338,8 +365,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             localServer = nil
             localServerReady = false
         }
-        for controller in controllers where controller.host.isLocal {
-            connect(controller: controller, to: HostProfile.localDefault, remember: false)
+        let target = activeController()
+        for controller in controllers where controller.host.isLocal && (!controller.isChoosingHost || controller === target) {
+            connect(controller: controller, to: .localDefault, remember: controller === target)
         }
     }
 
@@ -353,7 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let isEditing = existing != nil
         let alert = NSAlert()
         alert.messageText = isEditing ? "编辑远程设备" : "添加远程设备"
-        alert.informativeText = errorMessage ?? "支持局域网直连（如 http://192.168.1.10:30142）或 Tailscale 地址（如 https://ubuntu.tailnet.ts.net）。"
+        alert.informativeText = errorMessage ?? "给设备起个名字，填入平时在浏览器里打开 Easy-Pi 的地址。如果需要密码，连接后再输入。"
         if errorMessage != nil { alert.alertStyle = .warning }
 
         let width: CGFloat = 360
