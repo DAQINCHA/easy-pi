@@ -53,13 +53,15 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
         config.preferences.isElementFullscreenEnabled = true
         config.userContentController.add(scriptHandler, name: "shellLayout")
         config.userContentController.add(scriptHandler, name: "shellHosts")
-        config.userContentController.add(bridge.makeMessageHandler(windowId: windowId), name: NotificationBridge.messageName)
-        config.userContentController.addUserScript(bridge.userScript(permission: bridge.currentPermission()))
+        config.userContentController.addScriptMessageHandler(bridge.makeMessageHandler(windowId: windowId),
+                                                             contentWorld: .page, name: NotificationBridge.messageName)
+        config.userContentController.addUserScript(bridge.userScript())
         webView = WKWebView(frame: .zero, configuration: config)
 
         bridge.register(
             windowId: windowId,
             webView: webView,
+            isAppURL: { [weak self] url in self?.isAppURL(url) == true },
             hostNameProvider: { [weak self] in
                 guard let self, !self.host.isLocal else { return nil }
                 return self.host.name

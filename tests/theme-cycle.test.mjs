@@ -113,7 +113,7 @@ describe("settings menu appearance controls", () => {
     assert.doesNotMatch(CSS, /theme-mode-dark|theme-mode-light|theme-mode-system/);
   });
 
-  it("groups notification, light/dark and skins in the settings menu and clicks update state", () => {
+  it("keeps appearance controls in settings and moves notifications to the sidebar bell", () => {
     const app = loadApp({ localStorage: { "piwebui.theme": "dark", "piwebui.skin": "classic" } });
     app.applyTheme("dark");
     app.applySkin("classic");
@@ -122,12 +122,14 @@ describe("settings menu appearance controls", () => {
     const menu = app.el.menuLayer.querySelector(".menu");
     assert.ok(menu, "settings menu should render");
     const groups = menu.querySelectorAll(".menu-label").map((n) => n.textContent.trim());
-    assert.ok(groups.includes("通知") && groups.includes("明暗") && groups.includes("皮肤"), "missing groups: " + groups);
-    assert.ok(groups.indexOf("通知") < groups.indexOf("明暗") && groups.indexOf("明暗") < groups.indexOf("皮肤"));
+    assert.deepEqual(groups, ["明暗", "皮肤"]);
+    assert.doesNotMatch(menu.textContent, /通知|提示音|仅后台时响|总是响/);
+    assert.match(HTML, /class="sidebar-foot"[\s\S]*?id="taskNotifications"[^>]*aria-controls="notificationDialog"[\s\S]*?<\/aside>/);
 
     const items = menu.querySelectorAll(".menu-item");
     const labels = items.map((n) => n.textContent.trim());
-    for (const expected of ["开", "关", "浅色", "深色", "跟随系统", "简约灰阶", "单色反差", "赭红纸本", "赛博终端", "蓝调海盐", "极光玻璃", "薄荷陶瓷"]) {
+    assert.ok(!labels.includes("开") && !labels.includes("关"));
+    for (const expected of ["浅色", "深色", "跟随系统", "简约灰阶", "单色反差", "赭红纸本", "赛博终端", "蓝调海盐", "极光玻璃", "薄荷陶瓷"]) {
       assert.ok(labels.includes(expected), "missing settings menu item: " + expected);
     }
 

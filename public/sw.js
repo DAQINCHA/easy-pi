@@ -1,7 +1,7 @@
 /* easy-pi-webui Service Worker：外壳 network-first，/api/* 永不拦截不缓存。 */
-const CACHE_NAME = "pi-webui-v57";
+const CACHE_NAME = "pi-webui-v58";
 const SHELL_ASSETS = [
-  "/", "/index.html", "/styles.css?v=55", "/js/app.js?v=57", "/js/markdown.js", "/js/task-status.js",
+  "/", "/index.html", "/styles.css?v=56", "/js/app.js?v=58", "/js/markdown.js", "/js/task-status.js",
   "/logo.svg", "/icons/mark.svg", "/icons/icon-192.png", "/icons/icon-512.png",
   "/icons/icon-512-maskable.png", "/icons/apple-touch-icon-180.png", "/manifest.webmanifest",
 ];
@@ -50,12 +50,16 @@ self.addEventListener("fetch", (event) => {
 });
 
 self.addEventListener("notificationclick", (event) => {
+  const target = event.notification.data;
   event.notification.close();
   event.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    for (const c of wins) {
-      if (new URL(c.url).origin === self.location.origin) { await c.focus().catch(() => {}); return; }
-    }
-    await self.clients.openWindow("/");
+    const existing = wins.find((client) => {
+      const url = new URL(client.url);
+      return url.origin === self.location.origin && ["/", "/index.html"].includes(url.pathname);
+    });
+    const client = existing || await self.clients.openWindow("/");
+    if (target?.sessionId) client?.postMessage({ type: "visit-task", target });
+    if (existing) await existing.focus().catch(() => {});
   })());
 });

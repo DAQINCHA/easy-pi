@@ -1,6 +1,6 @@
 import { renderMarkdown, patchMarkdownEl, escapeHtml, parseSkillBlock, parseAttachmentBlock, resolveMarkdownFileHref, isVideoFilePath } from "./markdown.js";
 import {
-  PHASE, connectionLabel, createTaskState, describeTask, reduceTaskState, shouldNotifyDone,
+  PHASE, connectionLabel, createTaskState, describeTask, reduceTaskState,
 } from "./task-status.js";
 
 const $ = (id) => document.getElementById(id);
@@ -24,6 +24,9 @@ const EL_IDS = {
   ctxWarnBar: "ctxWarnBar", ctxWarnPercent: "ctxWarnPercent", ctxWarnCompact: "ctxWarnCompact", ctxWarnDismiss: "ctxWarnDismiss",
   hintText: "hintText", statusHint: "statusHint", tokChip: "tokChip", tokChipText: "tokChipText",
   menuLayer: "menuLayer", modalLayer: "modalLayer", toasts: "toasts",
+  taskNotifications: "taskNotifications", taskBanners: "taskBanners", notificationDialog: "notificationDialog",
+  notifyBanner: "notifyBanner", notifySound: "notifySound", notifySystem: "notifySystem", notifyStatus: "notifyStatus",
+  previewSound: "previewSound",
 };
 const el = {};
 for (const [k, id] of Object.entries(EL_IDS)) el[k] = $(id);
@@ -50,7 +53,7 @@ const state = {
   menuAnchor: null, es: null, statusEs: null, statusRefreshTimer: 0, runtime: new Map(), lastSeq: 0,
   streamGraceTimer: 0, streamRetryTimer: 0, streamRetryCount: 0, streamNeedsResume: false,
   statusRetryTimer: 0, statusRetryCount: 0, statusNeedsResume: false, lastHiddenAt: 0, bootFailed: false,
-  pwaResetting: false,
+  pwaResetting: false, pendingTaskVisit: null,
   queued: { steering: [], followUp: [], local: [], images: [] }, queue: 0, queueBusy: false,
   pendingQueueEvent: null, sessionEpoch: 0, wakingPromise: null, stopping: false, slash: null,
   activity: "", railActive: null, task: createTaskState(), ctxPercent: null, ctxWarnDismissedFor: "",
@@ -780,7 +783,7 @@ async function pickWorkspace(button) {
   finally { if (document.body.contains(button)) { button.disabled = false; button.innerHTML = label; } }
 }
 
-async function switchToWorkspace(path) {
+async function switchToWorkspace(path, sessionFile = null) {
   if (!path || state.switching) return;
   if (!state.needsWorkspace && path === state.workspace) { toast("当前已经是这个目录"); closeMenu(); dismissModal(); return; }
   state.switching = true;
@@ -790,6 +793,12 @@ async function switchToWorkspace(path) {
     if (Array.isArray(data.allowedWorkspaces)) state.allowedWorkspaces = data.allowedWorkspaces;
     if (!state.workspaceLocked) rememberWorkspace(data.workspace);
     closeMenu(); state.needsWorkspace = false; state.workspaceError = ""; dismissModal();
+    if (sessionFile) {
+      // 通知可能来自已切走的工作区。直接打开原会话，沿用切会话时的草稿保存逻辑。
+      await openSession(sessionFile);
+      loadTemplates();
+      return;
+    }
     await resetToWorkspace(data);
     toast(data.saved ? "已切换到 " + (basename(data.workspace) || data.workspace)
       : `目录已切换，但没能保存到本机配置：${data.saveError || "未知原因"}；重启后需要重新选择`, data.saved ? "" : "error");
@@ -2324,12 +2333,15 @@ function connectSessionEvents() {
   const source = new EventSource("/api/session-events");
   state.statusEs = source;
   source.onopen = () => { if (state.statusEs !== source) return; resetStatusRetry(); };
+  source.addEventListener("pi", (event) => {
+    if (state.statusEs !== source) return;
+    const record = parseJson(event.data);
+    if (record?.type === "task_result") handleEvent(record);
+  });
   source.addEventListener("status", (event) => {
     if (state.statusEs !== source) return;
     resetStatusRetry();
-    const statuses = new Map(Object.entries((parseJson(event.data || "{}") || {}).statuses || {}));
-    noteFinishedInBackground(state.runtime, statuses);
-    state.runtime = statuses;
+    state.runtime = new Map(Object.entries((parseJson(event.data || "{}") || {}).statuses || {}));
     renderSessions();
     if (!state.statusRefreshTimer) state.statusRefreshTimer = setTimeout(() => { state.statusRefreshTimer = 0; refreshSessions(); }, 600);
   });
@@ -2541,95 +2553,274 @@ function handleForkAction(act, button) {
 /* notifications, sound, SW, stats                                     */
 /* ------------------------------------------------------------------ */
 
+/*
+ * 任务通知交互、提示音与样式改编自 codex-webui。
+ * MIT License
+ *
+ * Copyright (c) 2026 lezi-fun
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
 const NOTIFY_KEY = "piwebui.notify";
 const SOUND_KEY = "piwebui.sound";
-const SOUND_MODES = ["off", "background", "always"];
-const readNotifyPref = () => store.get(NOTIFY_KEY) === "1";
+const BANNER_KEY = "piwebui.taskBanner";
+const nativeNotifications = Boolean(window.Notification?.easyPiShell || window.__easyPiNotify);
+const AudioEngine = window.AudioContext || window.webkitAudioContext;
 const notificationPermissionState = () => {
-  if (!("Notification" in window)) return "unsupported";
-  try { const p = Notification.permission; return p === "granted" || p === "denied" || p === "default" ? p : "unsupported"; } catch { return "unsupported"; }
+  try {
+    const permission = window.Notification?.permission;
+    return ["granted", "denied", "default"].includes(permission) ? permission : "unsupported";
+  } catch { return "unsupported"; }
 };
-const notifyEnabled = () => readNotifyPref() && notificationPermissionState() === "granted";
+const notifyEnabled = () => notificationPermissionState() === "granted" && store.get(NOTIFY_KEY) !== "0";
+
+let audioCtx;
+async function unlockSound() {
+  if (!audioCtx || audioCtx.state === "closed") audioCtx = new AudioEngine();
+  if (audioCtx.state !== "running") await audioCtx.resume();
+}
+
+function playTaskSound(failed) {
+  if (audioCtx?.state !== "running") return;
+  const start = audioCtx.currentTime, notes = failed ? [523, 392] : [659, 880];
+  notes.forEach((frequency, index) => {
+    const time = start + index * 0.13;
+    const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+    osc.frequency.value = frequency;
+    gain.gain.setValueAtTime(0, time);
+    gain.gain.linearRampToValueAtTime(0.085, time + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.38);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(time);
+    osc.stop(time + 0.4);
+  });
+}
+
+function syncTaskNotifySettings() {
+  const permission = notificationPermissionState();
+  const secure = nativeNotifications || window.isSecureContext;
+  const supported = secure && permission !== "unsupported" && typeof window.Notification?.requestPermission === "function";
+  el.notifyBanner.checked = store.get(BANNER_KEY) !== "0";
+  el.notifySound.disabled = el.previewSound.disabled = !AudioEngine;
+  el.notifySound.checked = Boolean(AudioEngine) && store.get(SOUND_KEY) === "always";
+  if (!AudioEngine) $("notifySoundHint").textContent = "此浏览器不支持提示音";
+  if (!el.notifySound.checked && audioCtx && !el.notificationDialog.open) {
+    void audioCtx.close().catch(() => {});
+    audioCtx = null;
+  }
+  el.notifySystem.disabled = !supported || permission === "denied";
+  el.notifySystem.checked = !el.notifySystem.disabled && notifyEnabled();
+  $("notifySystemHint").textContent = !secure ? "需要通过 HTTPS 或本机地址访问"
+    : !supported ? "此浏览器不支持系统通知"
+    : permission === "denied" && nativeNotifications ? "请在 Mac 系统设置的「通知」中允许 Easy-Pi 发送通知"
+    : permission === "denied" ? "请在浏览器的网站设置中允许通知"
+    : nativeNotifications ? "切换到其他窗口时在 Mac 上提醒" : "切换到其他窗口或标签页时提醒";
+  el.taskNotifications.dataset.enabled = String(el.notifyBanner.checked || el.notifySound.checked || el.notifySystem.checked);
+  if (!el.notifyBanner.checked) clearTaskBanners();
+}
+
+function saveNotificationSetting(key, value) {
+  try { localStorage.setItem(key, value); }
+  catch { el.notifyStatus.textContent = "无法保存设置，请检查浏览器存储权限。"; }
+  syncTaskNotifySettings();
+}
 
 async function setNotifyPref(on) {
-  if (on) {
-    if (notifyEnabled()) return;
-    if (!("Notification" in window)) return toast("当前浏览器不支持系统通知", "error");
-    let p = Notification.permission;
-    if (p === "default") try { p = await Notification.requestPermission(); } catch { p = "denied"; }
-    if (p !== "granted") return toast("通知权限被拒绝，请到浏览器或系统设置里允许", "error");
-    store.set(NOTIFY_KEY, "1"); toast("已开启完成通知"); return;
+  el.notifyStatus.textContent = "";
+  if (on && notificationPermissionState() === "default") {
+    el.notifySystem.disabled = true;
+    try { await Notification.requestPermission(); } catch { /* 权限状态以系统为准 */ }
   }
-  if (!readNotifyPref()) return;
-  store.set(NOTIFY_KEY, "0"); toast("已关闭完成通知");
+  if (on && notificationPermissionState() !== "granted") {
+    el.notifyStatus.textContent = nativeNotifications ? "未获得 Mac 通知权限。" : "未获得浏览器通知权限。";
+    on = false;
+  }
+  saveNotificationSetting(NOTIFY_KEY, on ? "1" : "0");
 }
 
-const currentSoundMode = () => { const v = store.get(SOUND_KEY); return SOUND_MODES.includes(v) ? v : "background"; };
-function setSoundMode(mode) {
-  if (!SOUND_MODES.includes(mode)) return;
-  store.set(SOUND_KEY, mode);
-  toast(mode === "off" ? "已关闭提示音" : mode === "always" ? "每轮结束都会响" : "只在页面不在前台时响");
+function initTaskNotifications() {
+  const dialog = el.notificationDialog;
+  el.taskNotifications.addEventListener("click", () => {
+    closeMenu();
+    el.notifyStatus.textContent = "";
+    syncTaskNotifySettings();
+    dialog.showModal();
+  });
+  $("closeNotifications").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", syncTaskNotifySettings);
+  dialog.addEventListener("click", (event) => {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+  });
+  const audioError = () => { el.notifyStatus.textContent = "无法播放提示音，请检查浏览器的声音权限。"; };
+  el.previewSound.addEventListener("click", async () => {
+    el.notifyStatus.textContent = "";
+    try { await unlockSound(); playTaskSound(false); } catch { audioError(); }
+  });
+  el.notifyBanner.addEventListener("change", () => {
+    el.notifyStatus.textContent = "";
+    saveNotificationSetting(BANNER_KEY, el.notifyBanner.checked ? "1" : "0");
+  });
+  el.notifySound.addEventListener("change", () => {
+    el.notifyStatus.textContent = "";
+    if (el.notifySound.checked) void unlockSound().catch(audioError);
+    saveNotificationSetting(SOUND_KEY, el.notifySound.checked ? "always" : "off");
+  });
+  el.notifySystem.addEventListener("change", () => void setNotifyPref(el.notifySystem.checked));
+  const enableAudio = () => {
+    if (el.notifySound.checked && audioCtx?.state !== "running") void unlockSound().catch(audioError);
+  };
+  document.addEventListener("pointerup", enableAudio, true);
+  document.addEventListener("keydown", enableAudio, true);
+  window.addEventListener("storage", ({ key }) => {
+    if (!key || [NOTIFY_KEY, SOUND_KEY, BANNER_KEY].includes(key)) syncTaskNotifySettings();
+  });
+  window.addEventListener("easy-pi-shell-permission", syncTaskNotifySettings);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) syncTaskNotifySettings();
+    for (const banner of taskBanners.values()) banner.schedule();
+  });
+  syncTaskNotifySettings();
 }
 
-async function showDoneNotification(title, body, tag) {
+async function visitTask({ sessionId, file, workspace }) {
+  if (state.authModalOpen || !sessionId) return;
+  state.lastHiddenAt = 0;
+  store.set(PWA_LAST_ACTIVE_KEY, String(Date.now()));
+  if (el.notificationDialog.open) el.notificationDialog.close();
+  closeMenu();
+  if (!el.searchPanel.hidden) setSessionSearchOpen(false);
+  if (el.app.classList.contains("sidebar-open")) closeMobileSidebar();
+  const key = "s:" + sessionId;
+  if (state.key === key) {
+    if (state.pwaResetting) state.sessionEpoch += 1;
+    scrollBottom(true);
+    return markSeen();
+  }
+  const target = file || sessionFileForKey(key);
+  if (!target) return toast("找不到这条会话", "error");
+  if (workspace && workspace !== state.workspace) return switchToWorkspace(workspace, target);
+  try { await openSession(target); }
+  catch (err) { toast("打开会话失败：" + err.message, "error"); }
+}
+
+// 隐藏时先保留横幅，回到页面后再开始计时。移除横幅时也取消对应的计时器。
+const taskBanners = new Map();
+function clearTaskBanners() {
+  for (const banner of taskBanners.values()) banner.remove();
+}
+
+function showTaskBanner(target, label, title, failed) {
+  const list = el.taskBanners, row = document.createElement("div");
+  row.className = "task-banner" + (failed ? " failed" : "");
+  row.innerHTML = `<button type="button" class="task-banner-open">
+      ${ICON(failed ? "alert" : "check")}<span><strong></strong><small></small></span>
+    </button><button type="button" class="task-banner-close" aria-label="关闭通知">${ICON("x")}</button>`;
+  row.querySelector("strong").textContent = label;
+  row.querySelector("small").textContent = title;
+  let timer, hovered = false, focused = false;
+  const remove = () => { clearTimeout(timer); taskBanners.delete(row); row.remove(); };
+  const schedule = () => {
+    clearTimeout(timer);
+    if (!document.hidden && !hovered && !focused) timer = setTimeout(remove, 7000);
+  };
+  const open = row.querySelector(".task-banner-open");
+  open.title = label + "\n" + title;
+  open.addEventListener("click", () => { remove(); void visitTask(target); });
+  row.querySelector(".task-banner-close").addEventListener("click", remove);
+  row.addEventListener("pointerenter", () => { hovered = true; schedule(); });
+  row.addEventListener("pointerleave", () => { hovered = false; schedule(); });
+  row.addEventListener("focusin", () => { focused = true; schedule(); });
+  row.addEventListener("focusout", () => { focused = false; schedule(); });
+  list.insertBefore(row, list.firstElementChild);
+  taskBanners.set(row, { remove, schedule });
+  if (list.children.length > 3) taskBanners.get(list.lastElementChild).remove();
+  schedule();
+}
+
+// 优先让正在看的标签页处理。两条事件连接和其他窗口使用相同的任务编号。
+const recentTurns = new Set();
+function claimTurn(id) {
+  if (recentTurns.has(id)) return false;
+  recentTurns.add(id);
+  if (recentTurns.size > 32) recentTurns.delete(recentTurns.values().next().value);
+  const key = "piwebui.notifiedTurns", saved = store.json(key);
+  const recent = Array.isArray(saved) ? saved : [];
+  if (recent.includes(id)) return false;
+  store.setJson(key, [...recent.slice(-31), id]);
+  return true;
+}
+
+async function showSystemNotification(target, label, title, id, fallback) {
+  const options = { body: title, tag: "pi-turn-" + id, silent: true };
   try {
-    const reg = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : null;
-    if (reg?.showNotification) { await reg.showNotification(title, { body, tag }); return; }
-  } catch { /* fallback */ }
-  try { const n = new Notification(title, { body, tag }); n.onclick = () => { window.focus(); n.close(); }; } catch { /* ignore */ }
-}
-
-async function maybeNotifyDone() {
-  if (!notifyEnabled() || isViewing()) return;
-  await showDoneNotification("pi 已完成", `${state.sessionName || sessionTitle()} · 本轮结束`, "pi-" + state.key);
-}
-
-function noteFinishedInBackground(before, after) {
-  if (!before?.size || !notifyEnabled()) return;
-  const curId = state.key ? state.key.replace(/^s:/, "") : "";
-  for (const [id, item] of after) {
-    const prev = before.get(id);
-    if (!prev?.running || item.running || id === curId) continue;
-    const hit = state.sessions.find((s) => s.id === id) || (state.search?.results || []).find((i) => i.id === id);
-    const label = (hit && (hit.name || hit.title)) || "一个会话";
-    void showDoneNotification(item.errored ? "pi 出错停止" : "pi 已完成", label + (item.errored ? " · 出错停止" : " · 本轮结束"), "pi-" + id);
+    const notice = new Notification(label, options);
+    notice.onclick = () => { notice.close(); window.focus(); void visitTask(target); };
+    notice.onerror = fallback;
+  } catch {
+    // 部分手机浏览器只能由 Service Worker 发系统通知。
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      if (!reg?.showNotification) return fallback();
+      await reg.showNotification(label, { ...options, data: target });
+    } catch { fallback(); }
   }
 }
 
-let audioCtx = null;
-function ensureAudioContext() {
-  const Ctor = window.AudioContext || window.webkitAudioContext;
-  if (!Ctor) return null;
-  if (!audioCtx) try { audioCtx = new Ctor(); } catch { return null; }
-  if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
-  return audioCtx;
-}
-for (const g of ["pointerdown", "mousedown", "keydown", "touchend", "click"]) document.addEventListener(g, () => ensureAudioContext(), { passive: true });
-
-function scheduleDoneNotes(ctx) {
-  const start = ctx.currentTime + 0.01;
-  for (const { freq, at } of [{ freq: 784, at: 0 }, { freq: 1174.7, at: 0.12 }]) {
-    const osc = ctx.createOscillator(), gain = ctx.createGain(), t = start + at;
-    osc.type = "sine"; osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.exponentialRampToValueAtTime(0.14, t + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(t); osc.stop(t + 0.45);
+function notifyTaskCompleted({ sessionId, turnId, status, workspace, file, name }) {
+  if (!sessionId || !turnId || !["completed", "failed"].includes(status) || state.authModalOpen) return;
+  const id = sessionId + ":" + turnId;
+  if (el.taskNotifications.dataset.enabled !== "true" || recentTurns.has(id)) return;
+  const current = state.key === "s:" + sessionId;
+  const session = state.sessions.find((s) => s.id === sessionId);
+  const target = { sessionId, workspace: workspace || session?.cwd || state.workspace, file: file || sessionFileForKey("s:" + sessionId) };
+  const failed = status === "failed";
+  const label = (failed ? "任务失败" : "任务完成") + " · " + (basename(target.workspace) || "无项目");
+  // 标题未生成时，只有页内横幅可以用首条消息作预览。
+  const named = (name || (current && state.sessionName) || session?.name || "").trim();
+  const preview = (named || session?.title || (current && sessionTitle()) || "新对话").replace(/\s+/g, " ").trim().slice(0, 110);
+  const banner = () => {
+    if (el.notifyBanner.checked && !state.authModalOpen) showTaskBanner(target, label, preview, failed);
+  };
+  function deliver() {
+    if (state.authModalOpen || el.taskNotifications.dataset.enabled !== "true" || !claimTurn(id)) return;
+    if (el.notifySound.checked) {
+      try { playTaskSound(failed); } catch { /* 仍可显示通知 */ }
+    }
+    if (el.notifySystem.checked && !isViewing()) void showSystemNotification(target, label, named || "新对话", id, banner);
+    else banner();
   }
-}
-
-function playDoneSound() {
-  const mode = currentSoundMode();
-  if (mode === "off" || (mode === "background" && isViewing())) return;
-  const ctx = ensureAudioContext();
-  if (!ctx) return;
-  if (ctx.state === "running") scheduleDoneNotes(ctx);
-  else ctx.resume().then(() => { if (ctx.state === "running") scheduleDoneNotes(ctx); }).catch(() => {});
+  const delay = document.hidden ? 300 : document.hasFocus() ? 0 : 100;
+  setTimeout(() => {
+    if (navigator.locks) void navigator.locks.request("piwebui.notifications", deliver).catch(deliver);
+    else void deliver();
+  }, delay);
 }
 
 function registerServiceWorker() {
   if (!navigator.serviceWorker?.register) return;
+  navigator.serviceWorker.addEventListener("message", ({ data }) => {
+    if (data?.type !== "visit-task" || !data.target?.sessionId) return;
+    if (!state.workspace || state.authModalOpen) state.pendingTaskVisit = data.target;
+    else void visitTask(data.target);
+  });
   if (location.protocol === "https:" || location.hostname === "127.0.0.1" || location.hostname === "localhost") {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
@@ -2670,6 +2861,7 @@ async function refreshSessions() {
 /* ------------------------------------------------------------------ */
 
 function handleEvent(event) {
+  if (event.type === "task_result") return notifyTaskCompleted(event);
   dispatchTask(event);
   switch (event.type) {
     case "agent_start":
@@ -2714,11 +2906,8 @@ function handleEvent(event) {
       state.turnRate = tok > 0 && sec > 0 ? { value: tok / sec } : null;
       stopLiveRate(); clearQueued(); dropStream();
       updateSendState(); updateWorking(); updateHeader(); collapseTools();
-      const notifyDone = shouldNotifyDone(state.task);
-      if (notifyDone) playDoneSound();
       syncTurnFilesFromTask();
       renderSessions(); markSeen(); refreshStats(); refreshSessions(); refreshForkMessages();
-      if (notifyDone) maybeNotifyDone();
       break;
     }
     case "queue_update": applyQueueUpdate(event); break;
@@ -3817,6 +4006,8 @@ function closeEventStreams() {
 
 function openAuthModal({ onAuthenticated, disabled = false } = {}) {
   if (state.authModalOpen) return;
+  clearTaskBanners();
+  if (el.notificationDialog.open) el.notificationDialog.close();
   state.authModalOpen = true;
   let submitting = false;
   const hint = disabled
@@ -3985,17 +4176,8 @@ function applySkin(id) {
 
 function openSettingsMenu(anchor) {
   if (!el.menuLayer.hidden && state.menuAnchor === anchor) return closeMenu();
-  const mode = themePreference(document.documentElement.dataset.mode), notifyOn = notifyEnabled(), sound = currentSoundMode();
+  const mode = themePreference(document.documentElement.dataset.mode);
   openMenu(anchor, [
-    { labelOnly: true, label: "通知", icon: notifyOn ? "bell" : "bell-off" },
-    { label: "开", active: notifyOn, onClick: () => void setNotifyPref(true) },
-    { label: "关", active: !notifyOn, onClick: () => void setNotifyPref(false) },
-    { sep: true },
-    { labelOnly: true, label: "提示音", icon: sound === "off" ? "bell-off" : "bolt" },
-    { label: "关", active: sound === "off", onClick: () => setSoundMode("off") },
-    { label: "仅后台时响", active: sound === "background", onClick: () => setSoundMode("background") },
-    { label: "总是响", active: sound === "always", onClick: () => setSoundMode("always") },
-    { sep: true },
     { labelOnly: true, label: "明暗", icon: mode === "light" ? "sun" : mode === "dark" ? "moon" : "monitor" },
     ...["light", "dark", "system"].map((m) => ({ label: THEME_LABELS[m], active: mode === m, onClick: () => applyTheme(m) })),
     { sep: true },
@@ -4372,6 +4554,7 @@ async function openGuestWorkspacesModal() {
 /* ------------------------------------------------------------------ */
 
 function bindEvents() {
+  initTaskNotifications();
   const startNewChat = () => {
     if (window.innerWidth <= 900 && document.activeElement === el.input) el.input.blur();
     if (window.innerWidth <= 900 && el.app.classList.contains("sidebar-open")) closeMobileSidebar();
@@ -4588,6 +4771,7 @@ function bindEvents() {
     closeMenu();
   }, true);
   document.addEventListener("keydown", (e) => {
+    if (el.notificationDialog.open) return;
     if (!el.modalLayer.hidden) { if (e.key === "Escape") el.modalLayer.querySelector("[data-close]")?.click(); return; }
     const meta = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
     if (meta && k === "n") {
@@ -4644,7 +4828,7 @@ function bindEvents() {
     }
     syncVV();
   }
-  window.addEventListener("focus", () => markSeen());
+  window.addEventListener("focus", () => { syncTaskNotifySettings(); markSeen(); });
   document.addEventListener("visibilitychange", () => { if (isViewing()) markSeen(); });
   bindRail();
   bindSidebarSwipe();
@@ -4847,7 +5031,11 @@ async function loadAppAfterAuth() {
     writeSessionFlag(PWA_ALIVE_KEY, "1");
     store.set(PWA_LAST_ACTIVE_KEY, String(Date.now()));
     const existing = last?.file ? (state.sessions.find((s) => s.file === last.file) || (last.id ? state.sessions.find((s) => s.id === last.id) : null)) : null;
-    if (isStandalonePwa() && (!wasAlive || stale)) await newSession();
+    if (state.pendingTaskVisit) {
+      const target = state.pendingTaskVisit;
+      state.pendingTaskVisit = null;
+      await visitTask(target);
+    } else if (isStandalonePwa() && (!wasAlive || stale)) await newSession();
     else if (existing) await openSession(existing.file, { lazy: false }); else await newSession();
   } catch (e) {
     if (e?.status === 401 && e?.data?.code === "auth_required") {

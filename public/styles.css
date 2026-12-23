@@ -979,6 +979,74 @@ textarea.field { height: auto; min-height: 110px; padding: 9px 11px; resize: ver
 .options button.active { background: var(--bg-selected); color: var(--text-selected); }
 .options button:disabled, .options button:disabled:hover, .options button:disabled:focus-visible { background: var(--paper); color: var(--text-disabled); cursor: not-allowed; }
 
+/* 任务通知独立于输入框上方的操作提示。 */
+#taskNotifications {
+  display: grid; place-items: center; width: 34px; height: 34px; flex: none;
+  border-radius: 10px; color: var(--text-3);
+}
+#taskNotifications[data-enabled="true"] .bell-off { display: none; }
+#taskNotifications:is(:hover, :focus-visible), .task-banner button:hover, #notificationDialog button:enabled:hover {
+  background: color-mix(in srgb, var(--text-1) 5%, transparent);
+}
+#taskNotifications:is(:hover, :focus-visible), .task-banner-close:hover { color: var(--text-1); }
+#notificationDialog, .task-banner {
+  --notice-panel: var(--bg-elev);
+  --notice-line: var(--border);
+  --notice-muted: var(--text-3);
+  color: var(--text-1); background: var(--notice-panel); line-height: 1.5;
+  border: 1px solid var(--notice-line); box-shadow: var(--notice-shadow, var(--shadow-pop));
+}
+html[data-skin="aurora"] :is(#notificationDialog, .task-banner) { --notice-panel: var(--topbar-bg); }
+html[data-skin="codex"] :is(#notificationDialog, .task-banner) {
+  --notice-panel: var(--bg-chat);
+  --notice-line: color-mix(in srgb, var(--text-1) 8%, transparent);
+  --notice-muted: color-mix(in srgb, var(--text-1) 65%, transparent);
+  --notice-shadow: 0 8px 24px rgba(0, 0, 0, .08);
+}
+html[data-skin="codex"][data-theme="dark"] :is(#notificationDialog, .task-banner) {
+  --notice-line: rgba(255, 255, 255, .085);
+  --notice-shadow: 0 8px 28px rgba(0, 0, 0, .24);
+}
+#notificationDialog {
+  width: min(400px, calc(100vw - 28px)); max-height: calc(100dvh - 32px - var(--sat) - var(--sab));
+  overflow: auto; margin: auto; padding: 16px 20px; border-radius: 18px;
+}
+#notificationDialog::backdrop { background: rgba(0, 0, 0, .36); }
+#notificationDialog header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; font-size: 17px; }
+#notificationDialog button { min-height: 36px; padding: 6px 9px; border-radius: 8px; font-size: 14px; color: var(--link); }
+#notificationDialog button:disabled { color: var(--text-disabled); cursor: not-allowed; }
+.notification-setting { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--notice-line); }
+.notification-setting label { flex: 1; padding: 12px 0; font-size: 14px; cursor: pointer; }
+.notification-setting small, .task-banner small { display: block; margin-top: 2px; color: var(--notice-muted); font-size: 12px; }
+#notificationDialog input {
+  appearance: none; flex: none; width: 36px; height: 22px; margin: 4px 0; border: 0; border-radius: 12px; padding: 3px;
+  background: color-mix(in srgb, var(--text-1) 26%, var(--notice-panel)); cursor: pointer;
+}
+#notificationDialog input::before { content: ""; display: block; width: 16px; height: 16px; background: white; border-radius: 50%; }
+#notificationDialog input:checked { background: var(--link); }
+#notificationDialog input:checked::before { transform: translateX(14px); background: var(--notice-panel); }
+#notificationDialog input:disabled { opacity: .55; cursor: not-allowed; }
+#notifyStatus { margin: 10px 0; font-size: 13px; color: var(--red); line-height: 1.6; }
+#notifyStatus:empty { display: none; }
+#taskBanners {
+  position: fixed; z-index: 52; top: calc(58px + var(--sat)); right: 14px; width: min(336px, calc(100vw - 28px));
+  display: grid; gap: 8px; pointer-events: none;
+}
+.task-banner {
+  display: flex; align-items: center; gap: 4px; min-width: 0; padding: 5px; border-radius: 14px; pointer-events: auto;
+}
+.task-banner-open {
+  display: flex; align-items: center; flex: 1; min-width: 0; gap: 10px; padding: 5px 8px;
+  text-align: left; border-radius: 10px; font-size: 14px;
+}
+.task-banner svg { flex: none; width: 16px; height: 16px; stroke-width: 1.8; }
+.task-banner-open svg { margin-inline: 1px; color: var(--green); }
+.task-banner.failed .task-banner-open svg { color: var(--red); }
+.task-banner-open span { min-width: 0; }
+.task-banner strong, .task-banner small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.task-banner-close { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--notice-muted); }
+.task-banner button:focus-visible, #notificationDialog :focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+
 /* ---------------------- toasts, resizer, rail --------------------- */
 .toasts { position: absolute; left: 0; right: 0; bottom: calc(100% + 16px); z-index: 90; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
 .toast { padding: 8px 14px; border-radius: var(--radius); background: var(--bg-elev-3); border: 1px solid var(--border); box-shadow: var(--shadow-pop); color: var(--text-1); font-size: 12.5px; animation: pop .18s var(--ease-spring); max-width: min(420px, 100%); }
@@ -1689,6 +1757,14 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   .app.sidebar-settling .scrim { pointer-events: auto; will-change: opacity; }
   .app.sidebar-open .thread { overscroll-behavior: contain; touch-action: none; }
 
+  #taskNotifications, .task-banner-close, #notificationDialog button { min-width: 44px; min-height: 44px; }
+  #taskNotifications svg { width: 20px; height: 20px; }
+  #notificationDialog { padding: 12px 14px; }
+  #taskBanners {
+    top: calc(var(--vv-top, 0px) + var(--mobile-topbar-h) + var(--sat) + 8px);
+    left: max(10px, var(--sal)); right: max(10px, var(--sar)); width: auto;
+  }
+
   button, a, .chip, .session-item { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
   .topbar, html[data-skin="mint"] .topbar, html[data-skin="aurora"] .topbar {
     position: fixed; top: 0; left: 0; right: 0; width: 100%; max-width: none; margin: 0;
@@ -1778,6 +1854,7 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
 }
 
 @media print {
+  #taskBanners, #notificationDialog { display: none; }
   .app { display: block; height: auto; border-top: 0; }
   .topbar { position: static; height: auto; min-height: 0; padding: 0 0 8px; box-shadow: none; }
   .sidebar, .scrim, .sidebar-resizer, .message-rail, .composer-shell, .to-bottom, .menu-layer, .modal-layer { display: none !important; }

@@ -1,183 +1,200 @@
+// 任务通知适配自 codex-webui。
+// MIT License
+//
+// Copyright (c) 2026 lezi-fun
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 import AppKit
-import Foundation
 import UserNotifications
 import WebKit
 
-/// 为 WKWebView 注入多窗口 `window.Notification` 替身，转发给 UNUserNotificationCenter。
+/// 系统授权属于 App，通知开关、提示音和点击后的会话跳转仍由各设备的网页管理。
 final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationBridge()
     static let messageName = "shellNotify"
 
-    private final class WindowEntry {
+    private struct WindowEntry {
         weak var webView: WKWebView?
+        let isAppURL: (URL) -> Bool
         let hostNameProvider: () -> String?
         let activate: () -> Void
-
-        init(webView: WKWebView, hostNameProvider: @escaping () -> String?, activate: @escaping () -> Void) {
-            self.webView = webView
-            self.hostNameProvider = hostNameProvider
-            self.activate = activate
-        }
     }
 
     private var windows: [String: WindowEntry] = [:]
-    private static var available: Bool { Bundle.main.bundleIdentifier != nil }
 
     func install() {
-        guard Self.available else { return }
+        guard Bundle.main.bundleIdentifier != nil else { return }
         UNUserNotificationCenter.current().delegate = self
     }
 
-    func register(windowId: String, webView: WKWebView, hostNameProvider: @escaping () -> String?, activate: @escaping () -> Void) {
-        windows[windowId] = WindowEntry(webView: webView, hostNameProvider: hostNameProvider, activate: activate)
+    func register(windowId: String, webView: WKWebView, isAppURL: @escaping (URL) -> Bool,
+                  hostNameProvider: @escaping () -> String?, activate: @escaping () -> Void) {
+        windows[windowId] = WindowEntry(webView: webView, isAppURL: isAppURL,
+                                       hostNameProvider: hostNameProvider, activate: activate)
     }
 
     func unregister(windowId: String) {
         windows.removeValue(forKey: windowId)
     }
 
-    func makeMessageHandler(windowId: String) -> WKScriptMessageHandler {
-        NotificationWindowHandler(windowId: windowId, bridge: self)
+    @MainActor
+    func makeMessageHandler(windowId: String) -> WKScriptMessageHandlerWithReply {
+        NotificationWindowHandler(windowId: windowId)
     }
 
-    func currentPermission() -> String {
-        guard Self.available else { return "default" }
-        let box = LockedValue<String>("default")
-        let semaphore = DispatchSemaphore(value: 0)
-        UNUserNotificationCenter.current().getNotificationSettings { settings in
-            let s = settings.authorizationStatus
-            box.value = (s == .authorized || s == .provisional) ? "granted" : (s == .denied ? "denied" : "default")
-            semaphore.signal()
-        }
-        if semaphore.wait(timeout: .now() + .milliseconds(400)) == .timedOut {
-            NSLog("[easy-pi-shell] 查询通知授权超时，按「尚未授权」处理")
-        }
-        return box.value
-    }
-
-    func userScript(permission: String) -> WKUserScript {
+    @MainActor
+    func userScript() -> WKUserScript {
         let source = """
-        (function () {
-          var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(Self.messageName);
-          if (!handler) return;
-          var permission = \(jsLiteral(permission)), pending = Object.create(null), seq = 0;
-          window.__easyPiNotify = {
-            resolve: function (id, value) {
-              permission = value;
-              var done = pending[id]; delete pending[id];
-              if (done) done(value);
+        (() => {
+          const channel = window.webkit?.messageHandlers?.\(Self.messageName);
+          if (!channel || !['http:', 'https:'].includes(location.protocol)) return;
+          let permission = 'default', revision = 0;
+          const notices = new Map();
+          async function refresh() {
+            const request = ++revision;
+            const value = await channel.postMessage({type:'status'}).catch(() => 'denied');
+            if (request !== revision || permission === value) return;
+            permission = value;
+            window.dispatchEvent(new Event('easy-pi-shell-permission'));
+          }
+          class ShellNotification {
+            static get easyPiShell() { return true; }
+            static get permission() { return permission; }
+            static async requestPermission() {
+              ++revision;
+              permission = await channel.postMessage({type:'request'}).catch(() => 'denied');
+              return permission;
             }
-          };
-          function ShellNotification(title, options) {
-            if (!(this instanceof ShellNotification)) return new ShellNotification(title, options);
-            options = options || {};
-            this.title = String(title == null ? "" : title);
-            this.body = String(options.body == null ? "" : options.body);
-            this.tag = String(options.tag == null ? "" : options.tag);
-            handler.postMessage({ type: "show", title: this.title, body: this.body, tag: this.tag });
+            constructor(title, options = {}) {
+              if (permission !== 'granted') throw new Error('通知未授权');
+              channel.postMessage({type:'show', title:String(title), body:String(options.body || '')})
+                .then(id => {
+                  this.id = id;
+                  notices.set(id, this);
+                  if (notices.size > 64) notices.delete(notices.keys().next().value);
+                }).catch(() => this.onerror?.());
+            }
+            close() { notices.delete(this.id); }
           }
-          ShellNotification.prototype.close = function () {};
-          Object.defineProperty(ShellNotification, "permission", { configurable: true, get: function () { return permission; } });
-          ShellNotification.requestPermission = function (callback) {
-            var id = ++seq;
-            var promise = new Promise(function (resolve) { pending[id] = resolve; handler.postMessage({ type: "request", id: id }); });
-            if (typeof callback === "function") promise.then(callback);
-            return promise;
-          };
-          try { Object.defineProperty(window, "Notification", { configurable: true, writable: true, value: ShellNotification }); }
-          catch (e) { window.Notification = ShellNotification; }
-          if (typeof ServiceWorkerContainer !== "undefined" && ServiceWorkerContainer.prototype) {
-            ServiceWorkerContainer.prototype.getRegistration = function () { return Promise.resolve(undefined); };
-          }
+          Object.defineProperty(window, 'Notification', {value:ShellNotification});
+          Object.defineProperty(window, '__easyPiNotificationClick', {value(id) {
+            const notice = notices.get(id);
+            if (!notice) return false;
+            notices.delete(id);
+            notice.onclick?.();
+            return true;
+          }});
+          window.addEventListener('focus', refresh);
+          window.addEventListener('pageshow', refresh);
+          window.addEventListener('pagehide', () => notices.clear());
+          refresh();
         })();
         """
         return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
 
-    fileprivate func handleMessage(windowId: String, message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+    @MainActor
+    fileprivate func handle(windowId: String, message: WKScriptMessage,
+                            reply: @escaping (Any?, String?) -> Void) {
+        guard Bundle.main.bundleIdentifier != nil, message.frameInfo.isMainFrame,
+              let entry = windows[windowId], let view = entry.webView, message.webView === view,
+              let url = view.url, entry.isAppURL(url),
+              let source = message.frameInfo.request.url, entry.isAppURL(source),
+              let body = message.body as? [String: Any], let type = body["type"] as? String else {
+            reply(nil, "无效通知来源")
+            return
+        }
+        let center = UNUserNotificationCenter.current()
         switch type {
+        case "status":
+            center.getNotificationSettings { settings in
+                let permission: String
+                switch settings.authorizationStatus {
+                case .authorized, .provisional: permission = "granted"
+                case .notDetermined: permission = "default"
+                default: permission = "denied"
+                }
+                DispatchQueue.main.async { reply(permission, nil) }
+            }
         case "request":
-            let id = (body["id"] as? NSNumber)?.intValue ?? 0
-            guard Self.available else { resolve(windowId: windowId, id: id, permission: "denied"); return }
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] granted, error in
-                if let error { NSLog("[easy-pi-shell] 通知授权失败：%@", error.localizedDescription) }
-                self?.resolve(windowId: windowId, id: id, permission: granted ? "granted" : "denied")
+            center.requestAuthorization(options: [.alert]) { granted, _ in
+                DispatchQueue.main.async { reply(granted ? "granted" : "denied", nil) }
             }
         case "show":
-            guard Self.available else { return }
-            let rawTitle = body["title"] as? String ?? "pi 已完成"
-            let hostLabel = windows[windowId]?.hostNameProvider()
             let content = UNMutableNotificationContent()
-            content.title = (hostLabel?.isEmpty == false) ? "[\(hostLabel!)] \(rawTitle)" : rawTitle
+            let title = body["title"] as? String ?? "任务完成"
+            content.title = entry.hostNameProvider().map { "[\($0)] \(title)" } ?? title
             content.body = body["body"] as? String ?? ""
-            content.sound = .default
             content.userInfo = ["windowId": windowId]
-            let tag = (body["tag"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let identifier = tag.isEmpty ? UUID().uuidString : "\(windowId)-\(tag)"
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { error in
-                if let error { NSLog("[easy-pi-shell] 通知发送失败：%@", error.localizedDescription) }
+            // 只传随机编号。切换设备或刷新后，原网页的回调表已经失效。
+            let id = UUID().uuidString
+            center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
+                DispatchQueue.main.async {
+                    if error == nil { reply(id, nil) }
+                    else { reply(nil, "系统通知发送失败") }
+                }
             }
         default:
-            break
-        }
-    }
-
-    private func resolve(windowId: String, id: Int, permission: String) {
-        DispatchQueue.main.async { [weak self] in
-            let js = "window.__easyPiNotify && window.__easyPiNotify.resolve(\(id), \(jsLiteral(permission)))"
-            self?.windows[windowId]?.webView?.evaluateJavaScript(js)
+            reply(nil, "无效通知请求")
         }
     }
 
     func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification,
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .list, .sound])
+        completionHandler([.banner, .list])
     }
 
     func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse,
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let targetId = response.notification.request.content.userInfo["windowId"] as? String
+        let request = response.notification.request
+        let id = request.identifier
+        let target = request.content.userInfo["windowId"] as? String
         DispatchQueue.main.async { [weak self] in
-            NSApp.activate(ignoringOtherApps: true)
-            if let targetId, let entry = self?.windows[targetId] {
+            defer { completionHandler() }
+            guard let target, let entry = self?.windows[target], let view = entry.webView,
+                  let url = view.url, entry.isAppURL(url) else { return }
+            view.evaluateJavaScript("window.__easyPiNotificationClick?.(\(jsLiteral(id)))") { handled, _ in
+                guard handled as? Bool == true else { return }
+                NSApp.activate(ignoringOtherApps: true)
                 entry.activate()
-            } else {
-                self?.windows.values.first?.activate()
             }
-            completionHandler()
         }
     }
 }
 
-private final class NotificationWindowHandler: NSObject, WKScriptMessageHandler {
-    private let windowId: String
-    private weak var bridge: NotificationBridge?
+@MainActor
+private final class NotificationWindowHandler: NSObject, WKScriptMessageHandlerWithReply {
+    let windowId: String
 
-    init(windowId: String, bridge: NotificationBridge) {
+    init(windowId: String) {
         self.windowId = windowId
-        self.bridge = bridge
     }
 
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        bridge?.handleMessage(windowId: windowId, message: message)
-    }
-}
-
-private final class LockedValue<T>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: T
-
-    init(_ value: T) { storage = value }
-
-    var value: T {
-        get { lock.lock(); defer { lock.unlock() }; return storage }
-        set { lock.lock(); storage = newValue; lock.unlock() }
+    @MainActor
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        NotificationBridge.shared.handle(windowId: windowId, message: message, reply: replyHandler)
     }
 }

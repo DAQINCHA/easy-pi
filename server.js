@@ -333,7 +333,10 @@ function rejectUnsafePost(req, res, pathname) {
   return false;
 }
 
-const pool = createBridgePool({ getWorkspace: () => workspace, getSessions, invalidateSessions, log });
+const pool = createBridgePool({
+  getWorkspace: () => workspace, getSessions, invalidateSessions, log,
+  canNotify: (cwd) => !WORKSPACE_LOCKED || readWorkspaceAllowlist(ALLOWED_WORKSPACES_FILE).validPaths.some((path) => samePath(path, cwd)),
+});
 const autoTitle = createAutoTitle({ pool, getWorkspace: () => workspace, isShuttingDown: () => pool.isShuttingDown(), invalidateSessions, log });
 pool.setAutoNamer(autoTitle.maybeAutoName);
 const branchService = createBranchService({ pool, getWorkspace: () => workspace, invalidateSessions, log, json });
