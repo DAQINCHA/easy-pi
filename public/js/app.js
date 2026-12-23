@@ -4793,14 +4793,16 @@ function bindAutoHideScrollbar(node, events, checkOverflow) {
 
 let padRaf = 0;
 function syncSessionPad() {
-  const scroller = el.sessionList, anchor = el.newChat;
-  if (!scroller?.style || !anchor || !scroller.querySelector) return;
-  const item = scroller.querySelector(".session-item");
-  if (!item) return;
+  const scroller = el.sessionList;
+  if (!scroller?.style) return;
   scroller.style.setProperty("--session-pad", "0px", "important");
   scroller.style.setProperty("--session-pad-neg", "0px", "important");
+  // 搜索时「新对话」已隐藏，改用可见的搜索框对齐右边缘。
+  const anchor = el.newChat.hidden ? el.searchPanel : el.newChat;
+  const item = scroller.querySelector(".session-item");
+  if (!item || anchor.hidden) return;
   const a = item.getBoundingClientRect(), b = anchor.getBoundingClientRect();
-  if (!Number.isFinite(a?.right) || !Number.isFinite(b?.right)) return;
+  if (!a.width || !b.width || !Number.isFinite(a.right) || !Number.isFinite(b.right)) return;
   const delta = Math.round(a.right - b.right);
   scroller.style.setProperty("--session-pad", Math.max(0, delta) + "px", "important");
   scroller.style.setProperty("--session-pad-neg", Math.max(0, -delta) + "px", "important");
