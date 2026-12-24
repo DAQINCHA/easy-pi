@@ -356,10 +356,11 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
     }
 
     private func buildWelcome() {
+        let iconSize: CGFloat = 88
         let icon = NSImageView(image: NSApp.applicationIconImage)
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.widthAnchor.constraint(equalToConstant: 88).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 88).isActive = true
+        icon.widthAnchor.constraint(equalToConstant: iconSize).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: iconSize).isActive = true
         let title = NSTextField(labelWithString: "Easy-Pi")
         title.font = .systemFont(ofSize: 24, weight: .semibold)
         let local = DeviceChoiceButton(symbol: "desktopcomputer", name: "使用这台 Mac",
@@ -383,6 +384,8 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
         welcome.orientation = .vertical
         welcome.alignment = .centerX
         welcome.spacing = 10
+        // 底部留出与图标及其间距等高的空白，让标题和设备选项居中。
+        welcome.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: iconSize + welcome.spacing, right: 0)
         for view in [icon, title, local, remote, issueRow] as [NSView] { welcome.addArrangedSubview(view) }
         welcome.setCustomSpacing(24, after: title)
         welcome.setCustomSpacing(16, after: remote)
