@@ -1042,6 +1042,7 @@ html[data-skin="codex"][data-theme="dark"] :is(#notificationDialog, .task-banner
 .task-banner strong, .task-banner small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .task-banner-close { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--notice-muted); }
 .task-banner button:focus-visible, #notificationDialog :focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+#closeNotifications.pointer-opened:focus { outline: none; }
 
 /* ---------------------- toasts, resizer, rail --------------------- */
 .toasts { position: absolute; left: 0; right: 0; bottom: calc(100% + 16px); z-index: 90; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }

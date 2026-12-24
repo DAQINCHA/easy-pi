@@ -2656,13 +2656,18 @@ async function setNotifyPref(on) {
 
 function initTaskNotifications() {
   const dialog = el.notificationDialog;
-  el.taskNotifications.addEventListener("click", () => {
+  const closeButton = $("closeNotifications");
+  el.taskNotifications.addEventListener("click", (event) => {
     closeMenu();
     el.notifyStatus.textContent = "";
     syncTaskNotifySettings();
     dialog.showModal();
+    closeButton.classList.toggle("pointer-opened", event.detail > 0 && document.activeElement === closeButton);
   });
-  $("closeNotifications").addEventListener("click", () => dialog.close());
+  const restoreOutline = () => closeButton.classList.remove("pointer-opened");
+  closeButton.addEventListener("blur", restoreOutline);
+  closeButton.addEventListener("keydown", restoreOutline);
+  closeButton.addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", syncTaskNotifySettings);
   dialog.addEventListener("click", (event) => {
     if (event.target !== dialog) return;
