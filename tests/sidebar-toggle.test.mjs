@@ -23,6 +23,34 @@ function durationMs(value) {
 }
 
 describe("sidebar open and close motion", () => {
+  it("restores collapsed groups and expanded lists on refresh only in the same tab and workspace", async () => {
+    const sessions = Array.from({ length: 5 }, (_, i) => ({ id: String(i), file: "/ws/" + i, pinned: true, title: "会话" + i }));
+    const sessionGroups = { groups: [{ id: "work", name: "工作" }], byFile: {} };
+    const fetch = async () => jsonResponse({ workspace: "/ws", sessions, sessionGroups, messages: [], templates: [] });
+    const first = loadApp({ fetch });
+    const tabStorage = loadApp().localStorage;
+    first.window.sessionStorage = tabStorage;
+    await first.boot();
+    const list = first.el.sessionList;
+    list.emit("click", { target: list.querySelector('[data-toggle-group="work"]') });
+    list.emit("click", { target: list.querySelector('[data-group-more="pinned"]') });
+
+    const refreshed = loadApp({ fetch });
+    refreshed.window.sessionStorage = tabStorage;
+    await refreshed.boot();
+    assert.ok(refreshed.state.collapsedGroups.has("work"));
+    assert.ok(refreshed.state.fullGroups.has("pinned"));
+    assert.equal(refreshed.el.sessionList.querySelectorAll(".session-item").length, 5);
+    const otherTab = loadApp({ fetch, localStorage: Object.fromEntries(first.localStorage.store) });
+    otherTab.window.sessionStorage = loadApp().localStorage;
+    await otherTab.boot();
+    assert.equal(otherTab.state.collapsedGroups.has("work"), false);
+    assert.equal(otherTab.el.sessionList.querySelectorAll(".session-item").length, 4);
+    refreshed.applySnapshot({ workspace: "/other", sessions: [], messages: [] });
+    assert.deepEqual([...refreshed.state.collapsedGroups], ["archived"]);
+    assert.equal(refreshed.state.fullGroups.size, 0);
+  });
+
   it("animates the desktop grid track on toggle, without display:none or content crush", () => {
     assert.match(CSS, /--sidebar-toggle-ms:\s*200ms/);
     const tokenMs = durationMs((CSS.match(/--sidebar-toggle-ms:\s*([^;]+)/) || [])[1]);

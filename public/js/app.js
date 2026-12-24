@@ -482,6 +482,25 @@ async function runSessionSearch(query, seq) {
 }
 
 const GROUP_PREVIEW_LIMIT = 4;
+const GROUP_VIEW_KEY = "piwebui.groupView";
+
+function saveGroupView() {
+  writeSessionFlag(GROUP_VIEW_KEY, JSON.stringify({
+    workspace: state.workspace, collapsed: [...state.collapsedGroups], full: [...state.fullGroups],
+  }));
+}
+
+function restoreGroupView() {
+  const saved = parseJson(readSessionFlag(GROUP_VIEW_KEY));
+  if (saved?.workspace === state.workspace && Array.isArray(saved.collapsed) && Array.isArray(saved.full)) {
+    state.collapsedGroups = new Set(saved.collapsed);
+    state.fullGroups = new Set(saved.full);
+  } else {
+    state.collapsedGroups = new Set(["archived"]);
+    state.fullGroups = new Set();
+    saveGroupView();
+  }
+}
 
 function renderSessions() {
   // 后台更新列表时保留拖动中的节点，松手后再补画。
@@ -837,9 +856,10 @@ async function resetToWorkspace(data) {
     sessionName: "", sessionsAppliedSeq: nextSessionsSeq(), stats: {}, streaming: false,
     attachments: [], live: null, turnRate: null, turnStartedAt: 0, turnTokens: 0, turnEstTokens: 0,
     sessions: applySessionList(data.sessions || []), sessionsLimit: 80, sessionsHasMore: Boolean(data.hasMore),
-    sessionGroups: data.sessionGroups, collapsedGroups: new Set(["archived"]), fullGroups: new Set(),
+    sessionGroups: data.sessionGroups,
     task: createTaskState(), turnFiles: new Map(), turnSummary: null, turnSummaryOpen: false, filter: "",
   });
+  restoreGroupView();
   for (const m of [state.sessionNames, state.toolResults, state.toolLive, state.toolOpen]) m.clear();
   loadTemplates();
   setSessionSearchOpen(false);
@@ -2116,10 +2136,7 @@ function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
     state.sessionsAppliedSeq = seq;
     state.sessions = workspaceChanged ? applySessionList(snapshot.sessions) : mergeSessionList(snapshot.sessions);
     state.sessionGroups = snapshot.sessionGroups;
-    if (workspaceChanged) {
-      state.collapsedGroups = new Set(["archived"]);
-      state.fullGroups.clear();
-    }
+    if (workspaceChanged) restoreGroupView();
     if (typeof snapshot.hasMore === "boolean" && (!snapshot.limit || snapshot.limit >= state.sessionsLimit)) state.sessionsHasMore = snapshot.hasMore;
   }
   if (state.file) store.setJson("piwebui.last", { file: state.file, id: (state.key || "").replace(/^s:/, "") });
@@ -3784,6 +3801,7 @@ async function saveSessionGroup(change, modal) {
       state.collapsedGroups.delete(id);
       state.fullGroups.delete(id);
     }
+    saveGroupView();
     await refreshSessions();
     if (workspace !== state.workspace) return;
     if (id && ["create", "move", "reorder"].includes(change.action)) {
@@ -4784,6 +4802,7 @@ function bindEvents() {
       const id = more.getAttribute("data-group-more");
       const shrinking = state.fullGroups.delete(id);
       if (!shrinking) state.fullGroups.add(id);
+      saveGroupView();
       renderSessions();
       const button = el.sessionList.querySelector(`[data-group-more="${cssEscapeAttr(id)}"]`);
       button?.focus({ preventScroll: true });
@@ -4794,6 +4813,7 @@ function bindEvents() {
     if (toggle) {
       const id = toggle.getAttribute("data-toggle-group");
       if (!state.collapsedGroups.delete(id)) state.collapsedGroups.add(id);
+      saveGroupView();
       renderSessions();
       el.sessionList.querySelector(`[data-toggle-group="${cssEscapeAttr(id)}"]`)?.focus({ preventScroll: true });
       return;
@@ -5242,6 +5262,7 @@ async function loadAppAfterAuth() {
       piVersion: boot.piVersion || "", sessions: applySessionList(boot.sessions || []), sessionsHasMore: Boolean(boot.hasMore),
       sessionGroups: boot.sessionGroups,
     });
+    restoreGroupView();
     if (state.workspace && !state.workspaceLocked) rememberWorkspace(state.workspace);
     updateWorkspace(); updateWorkspaceGate(); renderSessions(); updateHeader(); connectSessionEvents(); loadTemplates();
     if (state.needsWorkspace) { renderThread(); if (state.workspaceError) toast(state.workspaceError, "error"); return openWorkspacePicker(); }
