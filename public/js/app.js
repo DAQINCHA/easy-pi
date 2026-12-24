@@ -35,7 +35,7 @@ for (const [k, id] of Object.entries(EL_IDS)) el[k] = $(id);
 const state = {
   key: null, file: null, dormant: false, branchMap: {}, templates: [],
   workspace: "", needsWorkspace: false, workspaceError: "", canNativePick: false,
-  workspaceLocked: false, allowedWorkspaces: [], guestWorkspacesEnabled: false,
+  workspaceLocked: false, allowedWorkspaces: [], accessRoots: null, guestWorkspacesEnabled: false,
   authEnabled: false, authModalOpen: false, piVersion: "",
   sessions: [], sessionsLimit: 80, sessionsHasMore: false,
   messages: [], forkMessages: [], forkBusy: false, pendingEdit: null,
@@ -594,6 +594,10 @@ const rememberWorkspace = (p) => store.setJson(WORKSPACE_RECENT_KEY, [p, ...read
 const forgetWorkspace = (p) => store.setJson(WORKSPACE_RECENT_KEY, readRecentWorkspaces().filter((i) => i !== p));
 
 function recentListHtml(items, { removable = false, attr = "data-recent" } = {}) {
+  if (state.accessRoots) {
+    items = items.filter((item) => state.accessRoots.some((root) =>
+      item === root || item.startsWith(root.endsWith("/") ? root : root + "/")));
+  }
   if (!items.length) return removable ? '<div class="ws-menu-empty">还没有其他目录</div>' : "";
   return '<div class="ws-menu-label">最近使用</div><div class="ws-menu-list">' + items.map((item) => {
     const e = escapeHtml(item);
@@ -5261,6 +5265,7 @@ async function loadAppAfterAuth() {
     Object.assign(state, {
       workspace: boot.workspace || "", needsWorkspace: Boolean(boot.needsWorkspace), workspaceError: boot.workspaceError || "",
       workspaceLocked: Boolean(boot.workspaceLocked),
+      accessRoots: Array.isArray(boot.accessRoots) ? boot.accessRoots : null,
       allowedWorkspaces: Array.isArray(boot.allowedWorkspaces) ? boot.allowedWorkspaces : [],
       guestWorkspacesEnabled: Boolean(boot.guestWorkspacesEnabled),
       canNativePick: Boolean(boot.canNativePick), authEnabled: Boolean(boot.authEnabled),

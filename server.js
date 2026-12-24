@@ -15,7 +15,7 @@ import {
   readRawBody, resolveSessionImage, resolveWorkspaceFile, saveUpload, videoMediaType,
 } from "./lib/files.js";
 import {
-  expandHomePath, listDirectories, readArchive, readFlags, readPinned, readSettings,
+  accessRoots, configureAccessRoots, expandHomePath, listDirectories, readArchive, readFlags, readPinned, readSettings,
   readWorkspaceAllowlist, resolveWorkspace, saveWorkspaceSetting, writeArchive, writePinned,
   writeWorkspaceAllowlist,
 } from "./lib/config.js";
@@ -72,6 +72,7 @@ let workspace = null;
 let startupError = "";
 {
   const settings = readSettings();
+  configureAccessRoots(settings);
   const override = flags.workspace || process.env.PI_WORKSPACE || "";
   if (override) {
     const checked = resolveWorkspace(override);
@@ -535,7 +536,8 @@ async function handleApi(req, res, url) {
         guestWorkspacesEnabled: Boolean(GUEST_WORKSPACES_FILE),
         guestAccessEnabled: Boolean(guestAccessManager),
         sessionsDir: workspace ? sessionsDir(workspace) : null, sessionRoot: sessionRoot(),
-        platform: process.platform, canNativePick: WORKSPACE_LOCKED ? false : process.platform === "darwin",
+        accessRoots: WORKSPACE_LOCKED ? null : accessRoots,
+        platform: process.platform, canNativePick: !WORKSPACE_LOCKED && accessRoots === null && process.platform === "darwin",
         authEnabled: isAuthEnabled(), piVersion: workspace ? await piVersionString() : null,
         ...sessionPageFromUrl(url),
       });
@@ -544,7 +546,7 @@ async function handleApi(req, res, url) {
       if (WORKSPACE_LOCKED) return json(res, 403, { error: "当前入口仅限使用管理员分配的工作目录", code: "workspace_locked" });
       const h = url.searchParams.get("hidden") || "";
       const listed = listDirectories(url.searchParams.get("path") || "", { fallbackDir: workspace || "", includeHidden: h === "1" || h === "true" });
-      return json(res, listed.error ? 400 : 200, listed.error ? { error: listed.error } : listed);
+      return json(res, listed.error ? listed.status || 400 : 200, listed.error ? { error: listed.error } : listed);
     }
     if (path === "/api/sessions") return json(res, 200, sessionPageFromUrl(url));
     if (path === "/api/session/export") return handleSessionExport(req, res, url);
@@ -617,7 +619,7 @@ async function handleApi(req, res, url) {
     const action = String(body?.action || "");
     if (action === "add") {
       const checked = resolveWorkspace(body?.path);
-      if (!checked.path) return json(res, 400, { error: checked.error || "目录无法访问" });
+      if (!checked.path) return json(res, checked.status || 400, { error: checked.error || "目录无法访问" });
       const current = readWorkspaceAllowlist(GUEST_WORKSPACES_FILE);
       const paths = current.items.map((item) => item.path);
       if (paths.some((p) => p === checked.path || samePath(p, checked.path))) {
@@ -640,7 +642,7 @@ async function handleApi(req, res, url) {
   }
   if (path === "/api/workspace") {
     const checked = resolveWorkspace(body.path);
-    if (!checked.path) return json(res, 400, { error: checked.error });
+    if (!checked.path) return json(res, checked.status || 400, { error: checked.error });
     if (WORKSPACE_LOCKED && !allowedWorkspaces.some((item) => samePath(item, checked.path))) {
       return json(res, 403, { error: "该目录不在允许的工作目录列表中", code: "workspace_not_allowed" });
     }
@@ -660,6 +662,7 @@ async function handleApi(req, res, url) {
   }
   if (path === "/api/workspace/pick") {
     if (WORKSPACE_LOCKED) return json(res, 403, { error: "当前入口仅限使用管理员分配的工作目录", code: "workspace_locked" });
+    if (accessRoots !== null) return json(res, 403, { error: "请使用网页目录浏览器选择允许的目录" });
     if (process.platform !== "darwin") return json(res, 501, { error: "当前系统暂不支持打开系统目录选择框" });
     try {
       const picked = await new Promise((ok, fail) => execFile(
