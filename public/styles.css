@@ -312,6 +312,20 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .session-group-toggle .chev { display: grid; place-items: center; }
 .session-group-toggle .chev svg { width: 12px; height: 12px; }
 .session-group-toggle.open .chev { transform: rotate(90deg); }
+.session-item[draggable] { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.session-item[draggable="true"] { cursor: grab; }
+.moving-session .drop-target {
+  border-radius: var(--radius); outline: 2px solid var(--focus-ring); outline-offset: -2px;
+  background: color-mix(in srgb, var(--focus-ring) 10%, transparent);
+}
+.moving-session .drop-target .session-group-toggle,
+.moving-session .drop-target .count { color: var(--accent-fg); background: var(--bg-hover); }
+.session-drag-preview {
+  position: fixed; z-index: 65; pointer-events: none; transform: translate(-50%, -50%);
+  max-width: min(180px, 90vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 7px 10px; border-radius: var(--radius); font-size: 13px;
+  background: var(--bg-hover); color: var(--accent-fg);
+}
 .group-items { padding-left: 18px; }
 .group-empty { padding: 2px 10px 8px 28px; font-size: 12px; line-height: 1.5; color: var(--text-4); }
 .group-divider { margin: 8px 10px; height: 1px; background: color-mix(in srgb, var(--text-3) 24%, transparent); }

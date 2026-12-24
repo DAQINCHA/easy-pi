@@ -336,11 +336,12 @@ function sessionItemHtml(session, now = Date.now(), draftsMap = null) {
     : errored ? '<span class="error-dot" title="模型错误，会话已终止"></span>'
     : unread ? '<span class="unread-dot" title="已完成，未读"></span>' : "";
   const pinLabel = pinned ? "取消置顶" : "置顶会话";
+  const draggable = !!state.sessionGroups?.groups.length && !state.sessionGroups.error;
   const ops = session.archived ? "" :
     `<button class="session-action pin${pinned ? " on" : ""}" type="button" data-pin-file="${f}" title="${pinLabel}" aria-label="${pinLabel}">${ICON("pin")}</button>` +
     `<button class="session-action archive" type="button" data-archive-file="${f}" title="归档会话" aria-label="归档会话">${ICON("archive")}</button>`;
   return `<div class="session-wrap${active ? " active" : ""}${session.archived ? " archived" : ""}${pinned ? " pinned" : ""}${running ? " running" : ""}">` +
-    `<button class="session-item${active ? " active" : ""}" data-file="${f}">` +
+    `<button class="session-item${active ? " active" : ""}" data-file="${f}" draggable="${draggable}">` +
     `<span class="row"><span class="t">${escapeHtml(label)}</span>${hasDraft ? '<span class="draft-tag" title="有未发出的草稿">草稿</span>' : ""}${dot}</span>` +
     `<span class="m">${escapeHtml(relativeTime(session.updatedAt, now))}</span></button>${ops}` +
     `<button class="session-action more" type="button" data-menu-file="${f}" title="会话操作" aria-label="会话操作">${ICON("dots")}</button></div>`;
@@ -479,6 +480,8 @@ async function runSessionSearch(query, seq) {
 }
 
 function renderSessions() {
+  // 后台更新列表时保留拖动中的节点，松手后再补画。
+  if (el.sessionList.classList.contains("moving-session")) return;
   const query = state.filter.trim();
   if (query) return renderSessionSearch();
   const list = sessionsForSidebar();
@@ -503,13 +506,17 @@ function renderSessions() {
     if (custom) parts.push(`<button class="group-actions" type="button" data-group-menu="${key}" title="分组操作" aria-label="管理分组「${label}」">${ICON("dots")}</button>`);
     parts.push("</div>");
     if (!open) return;
-    if (!rows.length) return parts.push('<div class="group-empty">点会话的「…」可移至此组</div>');
+    if (!rows.length) return parts.push('<div class="group-empty">拖动会话到这里，或点「…」移入</div>');
     parts.push('<div class="group-items">');
     for (const s of rows) parts.push(sessionItemHtml(s, now, drafts));
     parts.push("</div>");
   };
   if (pinned.length) pushGroup("pinned", "置顶", pinned);
-  for (const g of groups) pushGroup(g.id, g.name, grouped.get(g.id), true);
+  for (const g of groups) {
+    parts.push(`<div data-drop-group="${escapeHtml(g.id)}">`);
+    pushGroup(g.id, g.name, grouped.get(g.id), true);
+    parts.push("</div>");
+  }
   if (ungrouped.length && (pinned.length || groups.length)) parts.push('<div class="group-divider"></div>');
   for (const s of ungrouped) parts.push(sessionItemHtml(s, now, drafts));
   if (archived.length) pushGroup("archived", "归档", archived);
@@ -3600,6 +3607,130 @@ function locateSearchHit(hit) {
   requestAnimationFrame(() => { if (!find()) setTimeout(find, 80); });
 }
 
+function bindSessionDrag() {
+  const list = el.sessionList;
+  let file, workspace, target, hold, preview, scrollTimer;
+  const begin = (row) => {
+    file = row.getAttribute("data-file");
+    workspace = state.workspace;
+    list.classList.add("moving-session");
+  };
+  const highlight = (node) => {
+    const group = node?.closest("[data-drop-group]");
+    const id = group?.getAttribute("data-drop-group");
+    const data = state.sessionGroups;
+    const valid = id && list.contains(group) && workspace === state.workspace && !state.filter.trim() &&
+      data && !data.error && data.byFile[file] !== id && data.groups.some((g) => g.id === id);
+    if (valid && group === target) return target;
+    target?.classList.remove("drop-target");
+    target = valid ? group : null;
+    target?.classList.add("drop-target");
+    return target;
+  };
+  const finish = (drop = false) => {
+    if (!file) return;
+    const movedFile = file;
+    const id = target?.getAttribute("data-drop-group");
+    clearInterval(scrollTimer);
+    preview?.remove();
+    target?.classList.remove("drop-target");
+    list.classList.remove("moving-session");
+    file = target = preview = null;
+    renderSessions();
+    if (drop && id) void saveSessionGroup({ action: "move", id, file: movedFile });
+  };
+
+  list.addEventListener("dragstart", (e) => {
+    const row = e.target.closest('[draggable="true"]');
+    if (!row || !e.dataTransfer) return;
+    begin(row);
+    // 会话路径只留在当前页面，拖到外部时不传出。
+    e.dataTransfer.setData("application/x-easy-pi-session", "move");
+    e.dataTransfer.effectAllowed = "move";
+  });
+  list.addEventListener("dragover", (e) => {
+    if (!file || !highlight(e.target)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+  });
+  list.addEventListener("dragleave", (e) => {
+    if (target && !target.contains(e.relatedTarget)) highlight(null);
+  });
+  list.addEventListener("drop", (e) => {
+    if (!file) return;
+    e.preventDefault();
+    highlight(e.target);
+    finish(true);
+  });
+  list.addEventListener("dragend", () => finish());
+
+  // 手机长按后才接管手势，直接滑动仍可滚动列表或收起侧栏。
+  const cancelHold = () => {
+    if (!hold) return;
+    clearTimeout(hold.timer);
+    hold.row.draggable = true;
+    hold = null;
+  };
+  const pointAt = ({ clientX: x, clientY: y }) => {
+    preview.style.left = clamp(x, 90, window.innerWidth - 90) + "px";
+    preview.style.top = (y < 64 ? y + 48 : y - 48) + "px";
+    if (!hold.moved) return;
+    highlight(document.elementFromPoint(x, y));
+    clearInterval(scrollTimer);
+    const box = list.getBoundingClientRect();
+    if (x < box.left || x > box.right || y < box.top || y > box.bottom) return;
+    const step = y < box.top + 36 ? -8 : y > box.bottom - 36 ? 8 : 0;
+    if (step) scrollTimer = setInterval(() => {
+      list.scrollTop += step;
+      highlight(document.elementFromPoint(x, y));
+    }, 20);
+  };
+  const cancel = () => { cancelHold(); finish(); };
+  list.addEventListener("touchstart", (e) => {
+    cancel();
+    if (e.touches.length !== 1) return;
+    const row = e.target.closest('[draggable="true"]');
+    if (!row) return;
+    row.draggable = false;
+    const start = e.touches[0];
+    hold = { row, start, timer: setTimeout(() => {
+      if (!list.contains(row)) return cancelHold();
+      begin(row);
+      preview = document.createElement("div");
+      preview.className = "session-drag-preview";
+      preview.textContent = row.querySelector(".t").textContent;
+      document.body.appendChild(preview);
+      pointAt(start);
+    }, 360) };
+  }, { passive: true });
+  list.addEventListener("touchmove", (e) => {
+    if (!hold) return;
+    if (e.touches.length !== 1) return cancel();
+    const t = e.touches[0];
+    const moved = Math.hypot(t.clientX - hold.start.clientX, t.clientY - hold.start.clientY) >= 6;
+    if (!preview) {
+      if (moved) cancelHold();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    if (moved) hold.moved = true;
+    pointAt(t);
+  }, { passive: false });
+  list.addEventListener("contextmenu", (e) => { if (hold) e.preventDefault(); });
+  list.addEventListener("touchend", (e) => {
+    const moved = hold?.moved;
+    cancelHold();
+    if (!preview) return;
+    e.preventDefault();
+    const t = e.changedTouches[0];
+    if (moved) highlight(document.elementFromPoint(t.clientX, t.clientY));
+    finish(!!moved);
+  }, { passive: false });
+  list.addEventListener("touchcancel", cancel);
+  window.addEventListener("blur", cancel);
+}
+
 async function saveSessionGroup(change, modal) {
   const workspace = state.workspace;
   const submit = modal?.card.querySelector(".btn.primary, .btn.danger");
@@ -4569,6 +4700,7 @@ function bindEvents() {
   el.mobileNewChatBtn?.addEventListener("click", startNewChat);
   el.brand.addEventListener("click", (e) => { e.preventDefault(); startNewChat(); });
 
+  bindSessionDrag();
   el.sessionList.addEventListener("click", (e) => {
     const loadMore = e.target.closest("[data-load-more]");
     if (loadMore) {
@@ -4755,7 +4887,10 @@ function bindEvents() {
   });
 
   el.messages.addEventListener("toggle", (e) => { if (e.target.classList?.contains("think")) state.openThink = e.target.open; }, true);
-  el.composer.addEventListener("dragover", (e) => { e.preventDefault(); el.composer.classList.add("dragover"); });
+  el.composer.addEventListener("dragover", (e) => {
+    if (el.sessionList.classList.contains("moving-session")) return;
+    e.preventDefault(); el.composer.classList.add("dragover");
+  });
   el.composer.addEventListener("dragleave", () => el.composer.classList.remove("dragover"));
   el.composer.addEventListener("drop", (e) => { e.preventDefault(); el.composer.classList.remove("dragover"); if (e.dataTransfer?.files) addFiles(e.dataTransfer.files); });
   for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault(); });
