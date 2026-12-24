@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { deferred, jsonResponse, loadApp, sidebarLabels } from "./helpers/frontend.mjs";
 
@@ -33,6 +34,27 @@ function makeApp(fetchImpl) {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("active sidebar title freshness", () => {
+  it("keeps the star in the older Mac shell's clickable area as the title changes", async () => {
+    const pending = deferred();
+    const app = makeApp(async (path) => path === "/api/session/regenerate-title"
+      ? pending.promise : jsonResponse({ sessions: [session()] }));
+    const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+    const header = app.document.createElement("header");
+    header.innerHTML = html.match(/<header class="topbar">([\s\S]*?)<\/header>/)[1];
+    assert.ok(header.querySelectorAll(".topbar-right button").some((button) => button.id === "regenerateTitleBtn"));
+    const labels = [];
+    app.window.__easyPiShellLayout = true;
+    app.window.Event = Event;
+    app.window.dispatchEvent = (event) => { if (event.type === "resize") labels.push(app.el.title.textContent); };
+    app.bindEvents();
+    app.el.regenerateTitleBtn.click();
+    assert.equal(app.el.title.textContent, "正在生成标题…");
+    pending.resolve(jsonResponse({ name: "照片整理" }));
+    await tick();
+    assert.deepEqual(labels, ["正在生成标题…", "照片整理"]);
+    assert.deepEqual(sidebarLabels(app), ["照片整理"]);
+  });
+
   it("keeps a pending title regeneration attached to the original session across switches", async () => {
     const pending = deferred();
     const sessions = [session(), session({ file: OTHER, id: "2", name: "另一个会话" })];

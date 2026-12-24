@@ -874,14 +874,19 @@ async function resetToWorkspace(data) {
 
 function updateHeader() {
   const title = sessionTitle();
-  el.title.textContent = title;
   const button = el.regenerateTitleBtn;
   const busy = state.regeneratingTitles.has(state.key);
-  button.hidden = !state.key || !state.messages.some((m) => m.role === "user");
+  const label = busy ? "正在生成标题…" : title;
+  const hidden = !state.key || !state.messages.some((m) => m.role === "user");
+  const layoutChanged = el.title.textContent !== label || button.hidden !== hidden;
+  if (el.title.textContent !== label) el.title.textContent = label;
+  button.hidden = hidden;
   button.disabled = busy;
-  button.title = busy ? "正在生成标题…" : "重新生成标题";
+  button.title = busy ? label : "重新生成标题";
   button.setAttribute("aria-label", button.title);
   button.setAttribute("aria-busy", String(busy));
+  // 旧版 Mac 客户端只在窗口布局变化时重新测量可点击区域。
+  if (layoutChanged && window.__easyPiShellLayout) window.dispatchEvent(new window.Event("resize"));
   if (el.brandVersion) el.brandVersion.textContent = ("Pi " + state.piVersion).trim();
   document.title = title + " · Easy-Pi WebUI";
 }

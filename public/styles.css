@@ -394,11 +394,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   padding: env(safe-area-inset-top) max(14px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left));
   border-bottom: var(--border-width) solid var(--ink); background: var(--bg-chat); position: relative; z-index: 20;
 }
-.topbar-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; }
+.topbar-title { order: -2; flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; margin-right: 6px; }
 .regenerate-title:disabled { cursor: progress; }
 .regenerate-title:disabled svg { animation: spin 1.4s linear infinite; }
 .title-text { font-size: 14px; font-weight: 700; color: var(--text-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.topbar-right { display: flex; align-items: center; gap: 4px; }
+.topbar-right { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; }
 .topbar-new-chat { display: none; }
 
 /* ----------------------------- thread ----------------------------- */
@@ -1804,6 +1804,7 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   /* Mac 窄窗口里，把新对话排在客户端插入的设备按钮之前。 */
   .topbar-new-chat { display: grid; order: -1; }
   .topbar-right { gap: 6px; }
+  .topbar-title { margin-right: 4px; }
   .sidebar-controls { gap: 8px; }
   .sidebar-head .brand-version { max-width: 19%; overflow: hidden; text-overflow: ellipsis; }
   .sidebar-controls .icon-btn, .topbar .regenerate-title,
