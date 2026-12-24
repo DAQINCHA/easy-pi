@@ -12,6 +12,7 @@ const EL_IDS = {
   searchPanel: "sidebarSearchPanel", searchClose: "sidebarSearchClose",
   newChat: "newChatBtn", brand: "brandHome", workspaceChip: "workspaceChip", workspaceName: "workspaceName",
   menuBtn: "sidebarToggle", mobileNewChatBtn: "mobileNewChatBtn", title: "sessionTitle", brandVersion: "brandVersion",
+  regenerateTitleBtn: "regenerateTitleBtn",
   settingsBtn: "settingsBtn", thread: "thread", messages: "messages", empty: "emptyState",
   suggestions: "suggestions", emptyPickBtn: "emptyPickBtn", toBottom: "toBottom",
   input: "input", composer: "composer", attachRow: "attachRow",
@@ -41,6 +42,7 @@ const state = {
   turnFiles: new Map(), turnSummary: null, turnSummaryOpen: false, replaying: false,
   models: [], commands: [], thinkingLevels: ["off"], model: null, thinkingLevel: "off",
   sessionName: "", sessionNames: new Map(), sessionsSeq: 0, sessionsAppliedSeq: 0, stats: {},
+  regeneratingTitles: new Set(),
   streaming: false, compacting: false, live: null,
   liveRate: null, rateTimer: 0, turnRate: null, turnStartedAt: 0, turnTokens: 0, turnEstTokens: 0,
   optimistic: [], lastTurnNodes: [],
@@ -853,6 +855,13 @@ async function resetToWorkspace(data) {
 function updateHeader() {
   const title = sessionTitle();
   el.title.textContent = title;
+  const button = el.regenerateTitleBtn;
+  const busy = state.regeneratingTitles.has(state.key);
+  button.hidden = !state.key || !state.messages.some((m) => m.role === "user");
+  button.disabled = busy;
+  button.title = busy ? "正在生成标题…" : "重新生成标题";
+  button.setAttribute("aria-label", button.title);
+  button.setAttribute("aria-busy", String(busy));
   if (el.brandVersion) el.brandVersion.textContent = ("Pi " + state.piVersion).trim();
   document.title = title + " · Easy-Pi WebUI";
 }
@@ -2994,6 +3003,7 @@ function finishMessage(message) {
     const settled = settleOptimisticUser(message);
     if (!settled && !state.replaying) consumeQueued(textOf(message));
     state.messages.push(message);
+    if (el.regenerateTitleBtn.hidden) updateHeader();
     const { turns } = indexMessages(), turn = turns[turns.length - 1];
     const nodes = turn ? turnNodes(turn, turnContext(turn)) : [];
     appendToThread(nodes); state.lastTurnNodes = nodes; el.empty.hidden = true; renderRail(); scrollBottom();
@@ -4210,6 +4220,29 @@ async function logoutAuth() {
   closeEventStreams(); openAuthModal({ onAuthenticated: () => location.reload() });
 }
 
+async function regenerateTitle() {
+  const { key, file, workspace } = state;
+  if (!key || state.regeneratingTitles.has(key)) return;
+  state.regeneratingTitles.add(key);
+  updateHeader();
+  try {
+    const { name } = await api("/api/session/regenerate-title", { key });
+    if (state.workspace !== workspace) return;
+    const value = rememberSessionName(file, name);
+    if (state.key === key) {
+      state.sessionName = value;
+      toast("已重新生成标题");
+    }
+    renderSessions();
+    refreshSessions();
+  } catch (e) {
+    if (state.key === key) toast("重新生成标题失败：" + e.message, "error");
+  } finally {
+    state.regeneratingTitles.delete(key);
+    if (state.key === key) updateHeader();
+  }
+}
+
 function renameSession(session) {
   const current = !session || "s:" + session.id === state.key;
   const key = current ? state.key : "s:" + session.id;
@@ -4733,6 +4766,7 @@ function bindEvents() {
   };
   el.newChat.addEventListener("click", startNewChat);
   el.mobileNewChatBtn?.addEventListener("click", startNewChat);
+  el.regenerateTitleBtn.addEventListener("click", regenerateTitle);
   el.brand.addEventListener("click", (e) => { e.preventDefault(); startNewChat(); });
 
   bindSessionDrag();

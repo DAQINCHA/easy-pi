@@ -350,6 +350,28 @@ describe("session sidebar title source", () => {
     assert.equal(bodyHit.name, "可搜索的自动标题");
   });
 
+  it("regenerates an existing title on demand after multiple turns with auto naming off", async () => {
+    const server = await startServer();
+    try {
+      const post = (path, body) => fetch(server.base + path, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      }).then((res) => res.json());
+      const { key } = await post("/api/session/new", {});
+      await post("/api/rename", { key, name: "旧标题" });
+      assert.ok((await post("/api/session/regenerate-title", { key })).error);
+      assert.equal((await post("/api/session/snapshot", { key })).state.sessionName, "旧标题");
+      await post("/api/chat", { key, message: "整理照片" });
+      await post("/api/chat", { key, message: "按拍摄日期分组" });
+      const result = await post("/api/session/regenerate-title", { key });
+      assert.equal(result.name, "测试标题", result.error);
+      const snapshot = await post("/api/session/snapshot", { key });
+      assert.equal(snapshot.state.sessionName, result.name);
+      assert.equal(snapshot.messages.length, 2);
+    } finally {
+      await server.stop();
+    }
+  });
+
   it("invalidates the list cache on session_info_changed before the rename response", async () => {
     // fake-pi emits session_info_changed before replying, and holds the reply
     // back long enough that the list below cannot be saved by that response.

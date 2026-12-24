@@ -394,7 +394,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   padding: env(safe-area-inset-top) max(14px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left));
   border-bottom: var(--border-width) solid var(--ink); background: var(--bg-chat); position: relative; z-index: 20;
 }
-.topbar-title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
+.topbar-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; }
+.regenerate-title:disabled { cursor: progress; }
+.regenerate-title:disabled svg { animation: spin 1.4s linear infinite; }
 .title-text { font-size: 14px; font-weight: 700; color: var(--text-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .topbar-right { display: flex; align-items: center; gap: 4px; }
 .topbar-new-chat { display: none; }
@@ -1804,12 +1806,12 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   .topbar-right { gap: 6px; }
   .sidebar-controls { gap: 8px; }
   .sidebar-head .brand-version { max-width: 19%; overflow: hidden; text-overflow: ellipsis; }
-  .sidebar-controls .icon-btn,
+  .sidebar-controls .icon-btn, .topbar .regenerate-title,
   .topbar .nav-toggle, .topbar .topbar-new-chat, .topbar .topbar-more { position: relative; width: 36px; height: 36px; }
-  .sidebar-controls .icon-btn::after,
+  .sidebar-controls .icon-btn::after, .topbar .regenerate-title::after,
   .topbar .nav-toggle::after, .topbar .topbar-new-chat::after, .topbar .topbar-more::after,
   .composer-right #attachBtn::after, html.kb-open .send::after { content: ""; position: absolute; inset: -4px; }
-  .sidebar-controls .icon-btn svg,
+  .sidebar-controls .icon-btn svg, .topbar .regenerate-title svg,
   .topbar .nav-toggle svg, .topbar .topbar-new-chat svg, .topbar .topbar-more svg { width: 19px; height: 19px; }
   .search { height: 44px; }
   .search-close { width: 40px; height: 40px; }

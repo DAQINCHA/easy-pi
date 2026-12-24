@@ -193,7 +193,7 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
 
           function hotRects(collapsed) {
             var nodes = [document.getElementById('menuBtn'), document.getElementById('sidebarResizer'), document.getElementById('easyPiHostSwitch'), document.getElementById('settingsBtn')];
-            var extras = document.querySelectorAll('.topbar-right button');
+            var extras = document.querySelectorAll('.topbar-right button, .topbar-title button');
             for (var j = 0; j < extras.length; j++) if (nodes.indexOf(extras[j]) === -1) nodes.push(extras[j]);
             if (!collapsed) nodes.push(document.querySelector('.sidebar-head .brand'));
             var out = [];
@@ -222,7 +222,11 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
 
           if (!window.__easyPiShellLayout) {
             window.__easyPiShellLayout = true;
-            if (window.ResizeObserver) new ResizeObserver(scheduleReport).observe(sidebar);
+            if (window.ResizeObserver) {
+              var observer = new ResizeObserver(scheduleReport);
+              observer.observe(sidebar);
+              topbar.querySelectorAll('.title-text, .topbar-title button').forEach(node => observer.observe(node));
+            }
             new MutationObserver(scheduleReport).observe(app, { attributes: true, attributeFilter: ['class'] });
             window.addEventListener('resize', scheduleReport);
           }

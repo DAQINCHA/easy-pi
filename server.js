@@ -785,6 +785,12 @@ async function handleApi(req, res, url) {
     const r = await bridge.respondUi(id, body.payload || {});
     return json(res, 200, { success: r.success });
   }
+  if (path === "/api/session/regenerate-title") {
+    const bridge = await pool.ensureBridge(body.key);
+    if (bridge.key !== body.key) return json(res, 409, { error: "会话已切换，请重新打开后再试" });
+    const name = await autoTitle.regenerateTitle(bridge);
+    return json(res, 200, { name });
+  }
   if (path === "/api/rename") {
     const bridge = await pool.ensureBridge(body.key, { file: body.file });
     const r = await bridge.send({ type: "set_session_name", name: String(body.name || "").slice(0, 120) });

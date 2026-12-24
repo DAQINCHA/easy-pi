@@ -33,6 +33,26 @@ function makeApp(fetchImpl) {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("active sidebar title freshness", () => {
+  it("keeps a pending title regeneration attached to the original session across switches", async () => {
+    const pending = deferred();
+    const sessions = [session(), session({ file: OTHER, id: "2", name: "另一个会话" })];
+    const app = makeApp(async (path) => path === "/api/session/regenerate-title"
+      ? pending.promise : jsonResponse({ sessions }));
+    app.bindEvents();
+    const button = app.el.regenerateTitleBtn;
+    assert.equal(button.hidden, false);
+    button.click();
+    button.click();
+    assert.equal(button.disabled, true);
+    assert.equal(app.fetchCalls.filter((call) => call.path === "/api/session/regenerate-title").length, 1);
+    app.applySnapshot({ key: "s:2", sessionFile: OTHER, state: { sessionName: "另一个会话" }, sessions, messages: [] });
+    assert.equal(button.hidden, true);
+    pending.resolve(jsonResponse({ name: "重新生成的标题" }));
+    await tick();
+    assert.equal(app.el.title.textContent, "另一个会话");
+    assert.deepEqual(sidebarLabels(app), ["重新生成的标题", "另一个会话"]);
+  });
+
   it("shows an active manual rename at once, even when the list response is stale", async () => {
     const stale = [session()];
     const app = makeApp(async (path) => {
