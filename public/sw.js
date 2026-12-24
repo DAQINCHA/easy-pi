@@ -1,7 +1,7 @@
 /* easy-pi-webui Service Worker：外壳 network-first，/api/* 永不拦截不缓存。 */
-const CACHE_NAME = "pi-webui-v60";
+const CACHE_NAME = "pi-webui-v61";
 const SHELL_ASSETS = [
-  "/", "/index.html", "/styles.css?v=59", "/js/app.js?v=60", "/js/markdown.js", "/js/task-status.js",
+  "/", "/index.html", "/styles.css?v=60", "/js/app.js?v=61", "/js/markdown.js", "/js/task-status.js",
   "/logo.svg", "/icons/mark.svg", "/icons/icon-192.png", "/icons/icon-512.png",
   "/icons/icon-512-maskable.png", "/icons/apple-touch-icon-180.png", "/manifest.webmanifest",
 ];

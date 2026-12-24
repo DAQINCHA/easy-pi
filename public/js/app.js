@@ -49,7 +49,7 @@ const state = {
   attachments: [], filter: "",
   search: { results: null, scanned: 0, total: 0, truncated: false, loading: false, error: "" },
   searchSeq: 0, searchTimer: 0, searchAbort: null, scrollBeforeSearch: 0,
-  sessionGroups: null, collapsedGroups: new Set(["archived"]),
+  sessionGroups: null, collapsedGroups: new Set(["archived"]), fullGroups: new Set(),
   menuAnchor: null, es: null, statusEs: null, statusRefreshTimer: 0, runtime: new Map(), lastSeq: 0,
   streamGraceTimer: 0, streamRetryTimer: 0, streamRetryCount: 0, streamNeedsResume: false,
   statusRetryTimer: 0, statusRetryCount: 0, statusNeedsResume: false, lastHiddenAt: 0, bootFailed: false,
@@ -479,6 +479,8 @@ async function runSessionSearch(query, seq) {
   renderSessions();
 }
 
+const GROUP_PREVIEW_LIMIT = 4;
+
 function renderSessions() {
   // 后台更新列表时保留拖动中的节点，松手后再补画。
   if (el.sessionList.classList.contains("moving-session")) return;
@@ -501,14 +503,22 @@ function renderSessions() {
   else if (state.sessionGroups) parts.push(`<button class="group-create" type="button" data-create-group>${ICON("folder-plus")}新建分组</button>`);
   const pushGroup = (id, name, rows, custom = false) => {
     const open = !state.collapsedGroups.has(id), label = escapeHtml(name), key = escapeHtml(id);
-    parts.push(`<div class="session-group-head"><button class="session-group-toggle${open ? " open" : ""}" type="button" data-toggle-group="${key}" aria-expanded="${open}">` +
+    const drag = custom && groups.length > 1 && !error ? ' draggable="true" title="拖动调整分组顺序"' : "";
+    parts.push(`<div class="session-group-head"><button class="session-group-toggle${open ? " open" : ""}" type="button" data-toggle-group="${key}" aria-expanded="${open}"${drag}>` +
       `<span class="chev">${ICON("right")}</span><span class="group-name" title="${label}">${label}</span><span class="count">${rows.length}</span></button>`);
     if (custom) parts.push(`<button class="group-actions" type="button" data-group-menu="${key}" title="分组操作" aria-label="管理分组「${label}」">${ICON("dots")}</button>`);
     parts.push("</div>");
     if (!open) return;
     if (!rows.length) return parts.push('<div class="group-empty">拖动会话到这里，或点「…」移入</div>');
     parts.push('<div class="group-items">');
-    for (const s of rows) parts.push(sessionItemHtml(s, now, drafts));
+    const full = state.fullGroups.has(id);
+    // 会话列表已按最近更新时间排列，分组时保留了这个顺序。
+    const visible = full ? rows : rows.slice(0, GROUP_PREVIEW_LIMIT);
+    for (const s of visible) parts.push(sessionItemHtml(s, now, drafts));
+    if (rows.length > GROUP_PREVIEW_LIMIT) {
+      const text = full ? "收起" : `展开全部 ${rows.length} 条`;
+      parts.push(`<button class="group-more" type="button" data-group-more="${key}" aria-expanded="${full}" aria-label="${text} · ${label}">${ICON("down")}${text}</button>`);
+    }
     parts.push("</div>");
   };
   if (pinned.length) pushGroup("pinned", "置顶", pinned);
@@ -825,7 +835,7 @@ async function resetToWorkspace(data) {
     sessionName: "", sessionsAppliedSeq: nextSessionsSeq(), stats: {}, streaming: false,
     attachments: [], live: null, turnRate: null, turnStartedAt: 0, turnTokens: 0, turnEstTokens: 0,
     sessions: applySessionList(data.sessions || []), sessionsLimit: 80, sessionsHasMore: Boolean(data.hasMore),
-    sessionGroups: data.sessionGroups, collapsedGroups: new Set(["archived"]),
+    sessionGroups: data.sessionGroups, collapsedGroups: new Set(["archived"]), fullGroups: new Set(),
     task: createTaskState(), turnFiles: new Map(), turnSummary: null, turnSummaryOpen: false, filter: "",
   });
   for (const m of [state.sessionNames, state.toolResults, state.toolLive, state.toolOpen]) m.clear();
@@ -2097,7 +2107,10 @@ function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
     state.sessionsAppliedSeq = seq;
     state.sessions = workspaceChanged ? applySessionList(snapshot.sessions) : mergeSessionList(snapshot.sessions);
     state.sessionGroups = snapshot.sessionGroups;
-    if (workspaceChanged) state.collapsedGroups = new Set(["archived"]);
+    if (workspaceChanged) {
+      state.collapsedGroups = new Set(["archived"]);
+      state.fullGroups.clear();
+    }
     if (typeof snapshot.hasMore === "boolean" && (!snapshot.limit || snapshot.limit >= state.sessionsLimit)) state.sessionsHasMore = snapshot.hasMore;
   }
   if (state.file) store.setJson("piwebui.last", { file: state.file, id: (state.key || "").replace(/^s:/, "") });
@@ -3609,35 +3622,52 @@ function locateSearchHit(hit) {
 
 function bindSessionDrag() {
   const list = el.sessionList;
-  let file, workspace, target, hold, preview, scrollTimer;
+  let drag, target, change, hold, preview, scrollTimer;
   const begin = (row) => {
-    file = row.getAttribute("data-file");
-    workspace = state.workspace;
+    drag = {
+      workspace: state.workspace,
+      file: row.getAttribute("data-file"),
+      groupId: row.getAttribute("data-toggle-group"),
+    };
     list.classList.add("moving-session");
+  };
+  const dropChange = (group) => {
+    const data = state.sessionGroups;
+    if (!group || !list.contains(group) || drag.workspace !== state.workspace || state.filter.trim() || !data || data.error) return null;
+    const id = group.getAttribute("data-drop-group");
+    const to = data.groups.findIndex((g) => g.id === id);
+    if (to < 0) return null;
+    if (drag.file) return data.byFile[drag.file] === id ? null : { action: "move", id, file: drag.file };
+    const from = data.groups.findIndex((g) => g.id === drag.groupId);
+    if (from < 0 || from === to) return null;
+    // 拖到目标组的位置，向上拖插在它前面，向下拖插在它后面。
+    return { action: "reorder", id: drag.groupId, targetId: id, position: from < to ? "after" : "before" };
+  };
+  const clearTarget = () => {
+    target?.classList.remove("drop-target", "drop-before", "drop-after");
+    target = change = null;
   };
   const highlight = (node) => {
     const group = node?.closest("[data-drop-group]");
-    const id = group?.getAttribute("data-drop-group");
-    const data = state.sessionGroups;
-    const valid = id && list.contains(group) && workspace === state.workspace && !state.filter.trim() &&
-      data && !data.error && data.byFile[file] !== id && data.groups.some((g) => g.id === id);
-    if (valid && group === target) return target;
-    target?.classList.remove("drop-target");
-    target = valid ? group : null;
-    target?.classList.add("drop-target");
+    const next = dropChange(group);
+    if (next && group === target && next.position === change.position) return target;
+    clearTarget();
+    if (!next) return null;
+    target = group;
+    change = next;
+    target.classList.add(next.position ? "drop-" + next.position : "drop-target");
     return target;
   };
   const finish = (drop = false) => {
-    if (!file) return;
-    const movedFile = file;
-    const id = target?.getAttribute("data-drop-group");
+    if (!drag) return;
+    const pending = change;
     clearInterval(scrollTimer);
     preview?.remove();
-    target?.classList.remove("drop-target");
+    clearTarget();
     list.classList.remove("moving-session");
-    file = target = preview = null;
+    drag = preview = null;
     renderSessions();
-    if (drop && id) void saveSessionGroup({ action: "move", id, file: movedFile });
+    if (drop && pending) void saveSessionGroup(pending);
   };
 
   list.addEventListener("dragstart", (e) => {
@@ -3649,15 +3679,15 @@ function bindSessionDrag() {
     e.dataTransfer.effectAllowed = "move";
   });
   list.addEventListener("dragover", (e) => {
-    if (!file || !highlight(e.target)) return;
+    if (!drag || !highlight(e.target)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
   });
   list.addEventListener("dragleave", (e) => {
-    if (target && !target.contains(e.relatedTarget)) highlight(null);
+    if (target && !target.contains(e.relatedTarget)) clearTarget();
   });
   list.addEventListener("drop", (e) => {
-    if (!file) return;
+    if (!drag) return;
     e.preventDefault();
     highlight(e.target);
     finish(true);
@@ -3698,7 +3728,7 @@ function bindSessionDrag() {
       begin(row);
       preview = document.createElement("div");
       preview.className = "session-drag-preview";
-      preview.textContent = row.querySelector(".t").textContent;
+      preview.textContent = row.querySelector(drag.file ? ".t" : ".group-name").textContent;
       document.body.appendChild(preview);
       pointAt(start);
     }, 360) };
@@ -3739,12 +3769,17 @@ async function saveSessionGroup(change, modal) {
     const { id } = await api("/api/session-groups", { workspace, ...change });
     if (workspace !== state.workspace) return;
     if (modal && el.modalLayer.contains(modal.card)) modal.close();
-    if (change.action !== "rename") state.collapsedGroups.delete(id);
+    if (change.action === "create" || change.action === "move") state.collapsedGroups.delete(id);
+    if (change.action === "delete") {
+      state.collapsedGroups.delete(id);
+      state.fullGroups.delete(id);
+    }
     await refreshSessions();
     if (workspace !== state.workspace) return;
-    if (id && (change.action === "create" || change.action === "move")) {
+    if (id && ["create", "move", "reorder"].includes(change.action)) {
       el.sessionList.querySelector(`[data-toggle-group="${cssEscapeAttr(id)}"]`)?.scrollIntoView({ block: "nearest" });
     }
+    if (change.action === "reorder") return;
     if (change.file) {
       const s = sessionByFile(change.file);
       const note = s?.archived ? "，取消归档后显示" : s?.pinned ? "，取消置顶后显示" : "";
@@ -4710,6 +4745,17 @@ function bindEvents() {
     if (e.target.closest("[data-create-group]")) return editSessionGroup();
     const groupMenu = e.target.closest("[data-group-menu]");
     if (groupMenu) return openGroupMenu(groupMenu, groupMenu.getAttribute("data-group-menu"));
+    const more = e.target.closest("[data-group-more]");
+    if (more) {
+      const id = more.getAttribute("data-group-more");
+      const shrinking = state.fullGroups.delete(id);
+      if (!shrinking) state.fullGroups.add(id);
+      renderSessions();
+      const button = el.sessionList.querySelector(`[data-group-more="${cssEscapeAttr(id)}"]`);
+      button?.focus({ preventScroll: true });
+      if (shrinking) button?.closest(".group-items")?.scrollIntoView({ block: "nearest" });
+      return;
+    }
     const toggle = e.target.closest("[data-toggle-group]");
     if (toggle) {
       const id = toggle.getAttribute("data-toggle-group");

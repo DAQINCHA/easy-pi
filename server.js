@@ -153,7 +153,10 @@ function getSessions({ limit = SESSION_PAGE_SIZE, include = [] } = {}) {
   const archive = readArchive();
   const pinned = readPinned();
   const sessionGroups = readSessionGroups(workspace);
-  const page = listSessionPage(workspace, { limit, include: [...sessionExtras, ...Object.keys(sessionGroups.byFile)] });
+  // 各组的「展开全部」也要能显示普通分页范围外的会话。
+  const page = listSessionPage(workspace, {
+    limit, include: [...sessionExtras, ...Object.keys(sessionGroups.byFile), ...Object.keys(pinned), ...Object.keys(archive)],
+  });
   page.sessionGroups = sessionGroups;
   page.limit = limit;
   page.sessions = page.sessions.map((s) => ({ ...s, archived: Boolean(archive[s.file]), pinned: Boolean(pinned[s.file]) }));
