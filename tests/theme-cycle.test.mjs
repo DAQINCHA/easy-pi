@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
-import { loadApp } from "./helpers/frontend.mjs";
+import { jsonResponse, loadApp } from "./helpers/frontend.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const JS = readFileSync(join(ROOT, "public/js/app.js"), "utf8");
@@ -203,6 +203,42 @@ describe("settings menu appearance controls", () => {
         : ["任务通知", "外观", "皮肤"]);
       app.el.sidebarTools.click();
     }
+  });
+
+  it("opens team management, confirms each change and reads the service state independently of its password", async () => {
+    const changes = [];
+    const app = loadApp({ fetch: async (path, options) => {
+      if (path === "/api/guest-workspaces") return jsonResponse({ items: [], guestAccess: { configured: true, port: 30143 } });
+      assert.equal(path, "/api/guest-service");
+      if (!options.body) return jsonResponse({ state: "stopped" });
+      const { action } = JSON.parse(options.body);
+      changes.push(action);
+      return jsonResponse(action === "start" ? { state: "running", online: true } : { state: "stopped" });
+    } });
+    app.bindEvents();
+    app.state.guestWorkspacesEnabled = true;
+    app.el.sidebarTools.click();
+    app.state.menu.querySelectorAll("button").find((button) => button.textContent === "团队管理").click();
+    await new Promise((resolve) => setImmediate(resolve));
+    const toggle = app.el.modalLayer.querySelector("[data-service-toggle]");
+    const status = app.el.modalLayer.querySelector("[data-service-status]");
+    assert.equal(status.textContent, "团队访问已关闭");
+    assert.equal(toggle.textContent, "开启访问");
+    app.window.confirm = () => false;
+    toggle.click();
+    assert.deepEqual(changes, []);
+    app.window.confirm = () => true;
+    toggle.click();
+    assert.equal(toggle.disabled, true);
+    toggle.click();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(status.textContent, "团队访问已开启");
+    assert.equal(toggle.textContent, "关闭访问");
+    app.window.confirm = (message) => message.includes("中断");
+    toggle.click();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(changes, ["start", "stop"]);
+    assert.equal(status.textContent, "团队访问已关闭");
   });
 
   it("opens sidebar tools with Cmd/Ctrl+, and Escape backs out one level at a time", () => {

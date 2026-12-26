@@ -21,6 +21,7 @@ import {
 } from "./lib/config.js";
 import { AUTH_COOKIE_NAME, createAuth } from "./lib/auth.js";
 import { createGuestAccessManager, createGuestRuntimeAuth } from "./lib/guest-access.js";
+import { createGuestService } from "./lib/guest-service.js";
 import { createBridgePool, piEvent } from "./lib/bridge-pool.js";
 import { createAutoTitle } from "./lib/auto-title.js";
 import { createBranchService } from "./lib/branch-service.js";
@@ -62,9 +63,13 @@ const GUEST_WORKSPACES_FILE = !WORKSPACE_LOCKED ? expandHomePath(process.env.PI_
 const GUEST_ACCESS_FILE = expandHomePath(process.env.PI_GUEST_ACCESS_FILE || "")
   || (WORKSPACE_LOCKED ? join(dirname(ALLOWED_WORKSPACES_FILE), "guest-access.json")
     : GUEST_WORKSPACES_FILE ? join(dirname(GUEST_WORKSPACES_FILE), "guest-access.json") : "");
-const GUEST_PORT = !WORKSPACE_LOCKED ? Number(process.env.PI_GUEST_PORT || 0) : 0;
+const SYSTEMD_SERVICE = process.platform === "linux" && Boolean(process.env.INVOCATION_ID);
+const GUEST_PORT = !WORKSPACE_LOCKED ? Number(process.env.PI_GUEST_PORT || (SYSTEMD_SERVICE && GUEST_WORKSPACES_FILE ? 30143 : 0)) : 0;
 const guestAccessManager = !WORKSPACE_LOCKED && GUEST_ACCESS_FILE
   ? createGuestAccessManager({ file: GUEST_ACCESS_FILE, ownerAuth: auth, guestPort: GUEST_PORT })
+  : null;
+const guestService = SYSTEMD_SERVICE && GUEST_WORKSPACES_FILE && guestAccessManager && auth.enabled
+  ? createGuestService({ port: GUEST_PORT, workspacesFile: GUEST_WORKSPACES_FILE, access: guestAccessManager })
   : null;
 const log = (...args) => console.log("[easy-pi-webui]", ...args);
 
@@ -390,6 +395,7 @@ const guestRuntimeAuth = WORKSPACE_LOCKED && GUEST_ACCESS_FILE
   ? createGuestRuntimeAuth({
     file: GUEST_ACCESS_FILE,
     fallbackAuth: auth,
+    requirePassword: SYSTEMD_SERVICE,
     ttlHours: process.env.PI_PASSWORD_TTL_HOURS,
     cookieName: process.env.PI_AUTH_COOKIE_NAME || AUTH_COOKIE_NAME,
     onChange: (mode) => {
@@ -528,6 +534,19 @@ async function handleApi(req, res, url) {
     });
   }
   if (req.method === "POST" && rejectUnsafePost(req, res, path)) return;
+  if (path === "/api/guest-service") {
+    if (!GUEST_WORKSPACES_FILE || WORKSPACE_LOCKED) return json(res, 404, { error: "未启用团队管理" });
+    if (!auth.enabled) return json(res, 403, { error: "请先为主服务设置管理员密码。" });
+    if (!guestService) return json(res, 503, { error: "当前部署需手动启停团队服务。" });
+    if (req.method === "GET") return json(res, 200, await guestService.status());
+    if (req.method !== "POST") return json(res, 405, { error: "不支持的请求方式" });
+    const body = await readBody(req, 1024);
+    try {
+      return json(res, 200, await guestService.change(body?.action));
+    } catch (err) {
+      return json(res, err.statusCode || 500, { error: err.message });
+    }
+  }
   const body = req.method === "POST" && path !== "/api/upload" ? await readBody(req) : null;
   const context = workspaceContext(req, url, body);
   const { workspace, allowedWorkspaces } = context;

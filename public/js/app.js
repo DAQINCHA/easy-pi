@@ -5099,7 +5099,7 @@ async function openGuestSettingsModal(back) {
       title,
       className: "guest-settings",
       body: statusHtml + addressHtml +
-        '<p class="guest-hint">团队密码独立于管理员密码。更换密码或暂停登录都会保留聊天记录。团队服务需单独启动。</p>' +
+        '<p class="guest-hint">团队密码独立于管理员密码。更换密码或暂停登录都会保留聊天记录。设置密码不会自动开启团队服务。</p>' +
         `<label class="guest-field">${disabled ? "团队密码" : "新团队密码"}<input type="password" class="field" id="guestPassFirst" placeholder="1 至 128 个字符" autocomplete="new-password"></label>` +
         '<label class="guest-field">再次输入团队密码<input type="password" class="field" id="guestPassSecond" autocomplete="new-password"></label>' +
         '<div class="auth-error" id="guestSettingsError" hidden></div>',
@@ -5218,12 +5218,67 @@ async function openGuestSettingsModal(back) {
   show(initial);
 }
 
+function bindGuestService(card) {
+  const status = card.querySelector("[data-service-status]");
+  const toggle = card.querySelector("[data-service-toggle]");
+  const error = card.querySelector("[data-service-error]");
+  let serviceState;
+  const labels = {
+    running: "团队访问已开启", stopped: "团队访问已关闭", failed: "团队服务启动失败",
+    starting: "正在开启团队访问…", stopping: "正在关闭团队访问…", unavailable: "团队服务状态未知",
+  };
+
+  function render(service, message = "") {
+    serviceState = service.state;
+    const running = service.state === "running";
+    const pending = service.state === "starting" || service.state === "stopping";
+    const unavailable = service.state === "unavailable";
+    status.textContent = running && !service.online ? "团队服务运行中" : labels[service.state];
+    status.classList.toggle("online", Boolean(service.online));
+    toggle.textContent = unavailable ? "刷新状态" : running ? "关闭访问" : pending ? "切换中…" : "开启访问";
+    toggle.className = "btn" + (running ? " danger" : unavailable ? "" : " primary");
+    toggle.disabled = pending;
+    const warning = service.locked ? "团队登录已暂停，请设置密码后恢复登录。" : "团队入口尚未就绪，请检查端口。";
+    error.textContent = message || service.message || (running && !service.online ? warning : "");
+    if (pending) setTimeout(() => { if (el.modalLayer.contains(card)) void update(); }, 1000);
+  }
+
+  toggle.addEventListener("click", () => {
+    if (toggle.disabled) return;
+    if (serviceState === "unavailable") return void update();
+    const running = serviceState === "running";
+    const prompt = running
+      ? "关闭团队访问？所有团队成员将断开连接，正在运行的任务和待发队列会中断。团队密码、工作区和会话记录会保留。"
+      : "开启团队访问？成员可以使用你的 Pi 配置和额度，读写文件并执行命令。请只向可信成员开放。";
+    if (window.confirm(prompt)) void update(running ? "stop" : "start");
+  });
+
+  async function update(action, message) {
+    toggle.disabled = true;
+    if (action) toggle.textContent = action === "start" ? "开启中…" : "关闭中…";
+    status.classList.remove("online");
+    error.textContent = "";
+    status.textContent = action === "start" ? labels.starting : action === "stop" ? labels.stopping : "正在读取团队服务状态…";
+    try {
+      const result = await api("/api/guest-service", action ? { action } : undefined);
+      if (el.modalLayer.contains(card)) render(result, message);
+    } catch (err) {
+      if (!el.modalLayer.contains(card)) return;
+      if (action) return update(undefined, err.message);
+      render({ state: "unavailable" }, message || err.message);
+    }
+  }
+  void update();
+}
+
 async function openGuestWorkspacesModal() {
   let data;
   try { data = await api("/api/guest-workspaces"); } catch (e) { return toast("读取团队工作区失败：" + e.message, "error"); }
   const access = data.guestAccess;
   const accessHtml = access
-    ? `<div class="guest-access"><strong>${guestAccessStatusLabel(access)}</strong><button type="button" class="btn" id="guestSettingsBtn">${access.port ? "密码与地址" : "团队密码"}</button></div>`
+    ? `<div class="guest-access"><div class="guest-status"><strong data-service-status role="status">正在读取团队服务状态…</strong><span>${guestAccessStatusLabel(access)}</span></div>` +
+      `<div class="guest-actions"><button type="button" class="btn" id="guestSettingsBtn">${access.port ? "密码与地址" : "团队密码"}</button>` +
+      '<button type="button" class="btn" data-service-toggle disabled>开启访问</button></div></div><div class="guest-service-error" data-service-error role="alert"></div>'
     : "";
   const modal = openModal({
     title: "团队管理", className: "team-manage",
@@ -5243,6 +5298,7 @@ async function openGuestWorkspacesModal() {
       } }] : []),
     ],
   });
+  if (access) bindGuestService(modal.card);
   modal.card.querySelector("#guestSettingsBtn")?.addEventListener("click", () => {
     modal.close();
     void openGuestSettingsModal(() => void openGuestWorkspacesModal());

@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 import { isTrustedOrigin } from "../lib/files.js";
 import { listDirectories } from "../lib/config.js";
+import { createGuestRuntimeAuth } from "../lib/guest-access.js";
+import { createGuestService } from "../lib/guest-service.js";
 import { startServer } from "./helpers/harness.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -309,7 +311,7 @@ describe("guest password management and cross-process live reload", () => {
     allowFile = join(sharedDir, "workspaces.json");
     writeFileSync(allowFile, JSON.stringify({ version: 1, workspaces: [sharedDir] }) + "\n");
     ownerServer = await startServer({
-      env: { PI_PASSWORD: OWNER_PASS, PI_GUEST_WORKSPACES_FILE: allowFile, PI_GUEST_PORT: "30143" },
+      env: { PI_PASSWORD: OWNER_PASS, PI_GUEST_WORKSPACES_FILE: allowFile, PI_GUEST_PORT: "30143", INVOCATION_ID: "" },
     });
     guestServer = await startServer({
       workspace: sharedDir,
@@ -325,6 +327,55 @@ describe("guest password management and cross-process live reload", () => {
     if (guestServer) await guestServer.stop();
     if (ownerServer) await ownerServer.stop();
     if (sharedDir) rmSync(sharedDir, { recursive: true, force: true });
+  });
+
+  it("controls only the paired team unit, checks its login endpoint and rejects overlapping operations", async () => {
+    let unit = "inactive", ownerPid = process.pid, paused = false;
+    const commands = [];
+    const run = async (program, args) => {
+      assert.equal(program, "systemctl");
+      assert.equal(args[0], "--user");
+      if (args[1] === "show") {
+        assert.deepEqual(args.slice(2, 4), ["easy-pi.service", "easy-pi-guest.service"]);
+        return { stdout: `Id=easy-pi.service\nMainPID=${ownerPid}\nWorkingDirectory=${ROOT}\n\n` +
+          `Id=easy-pi-guest.service\nLoadState=loaded\nActiveState=${unit}\nWorkingDirectory=${ROOT}\n` };
+      }
+      assert.deepEqual(args.slice(2), ["easy-pi-guest.service"]);
+      commands.push(args[1]);
+      unit = args[1] === "start" ? "active" : "inactive";
+    };
+    const options = { run, port: guestServer.port, workspacesFile: allowFile, access: { status: () => ({ disabled: paused }) } };
+    const service = createGuestService(options);
+    assert.equal((await service.status()).state, "stopped");
+    await assert.rejects(service.change("restart"), { statusCode: 400 });
+    await assert.rejects(createGuestService({ ...options, workspacesFile: "" }).change("start"), /工作区/);
+    paused = true;
+    await assert.rejects(service.change("start"), /密码/);
+    paused = false;
+    ownerPid = -1;
+    await assert.rejects(service.change("stop"), { statusCode: 503 });
+    ownerPid = process.pid;
+    assert.deepEqual(commands, []);
+    const starting = service.change("start");
+    assert.equal((await service.status()).state, "starting");
+    await assert.rejects(service.change("stop"), { statusCode: 409 });
+    assert.equal((await starting).online, true);
+    assert.equal((await service.change("start")).online, true);
+    paused = true;
+    assert.equal((await service.change("stop")).state, "stopped");
+    assert.deepEqual(commands, ["start", "stop"]);
+    paused = false;
+    const locked = createGuestService({ ...options, probe: async () => "locked" });
+    await assert.rejects(locked.change("start"), /团队密码/);
+    assert.deepEqual(commands, ["start", "stop", "start", "stop"]);
+    assert.equal((await locked.status()).state, "stopped");
+  });
+
+  it("keeps managed team access closed without a saved password or a startup password", () => {
+    const auth = createGuestRuntimeAuth({ requirePassword: true, fallbackAuth: { enabled: false } });
+    assert.equal(auth.isDisabled(), true);
+    assert.equal(auth.isAuthenticated({}), false);
+    auth.close();
   });
 
   it("lets owner rotate and revoke guest password while guest process applies changes live", async () => {
@@ -349,6 +400,17 @@ describe("guest password management and cross-process live reload", () => {
 
     // Guest cannot reach owner guest-settings endpoint
     assert.equal((await fetch(guestServer.base + "/api/guest-settings", { headers: { cookie: guestCookie1 } })).status, 404);
+    const toggle = { method: "POST", body: JSON.stringify({ action: "start" }) };
+    const headers = { "content-type": "application/json", cookie: ownerCookie };
+    assert.equal((await fetch(ownerServer.base + "/api/guest-service")).status, 401);
+    assert.equal((await fetch(guestServer.base + "/api/guest-service", { headers: { cookie: guestCookie1 } })).status, 404);
+    assert.equal((await fetch(guestServer.base + "/api/guest-service", {
+      ...toggle, headers: { ...headers, cookie: guestCookie1 },
+    })).status, 404);
+    assert.equal((await fetch(ownerServer.base + "/api/guest-service", {
+      ...toggle, headers: { ...headers, origin: "https://example.org" },
+    })).status, 403);
+    assert.equal((await fetch(ownerServer.base + "/api/guest-service", { ...toggle, headers })).status, 503);
 
     // Owner sees initial default status inside guest-workspaces and guest-settings
     const wsRes = await fetch(ownerServer.base + "/api/guest-workspaces", { headers: { cookie: ownerCookie } });
