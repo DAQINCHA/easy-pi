@@ -7,7 +7,6 @@
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --ease: cubic-bezier(.22, 1, .36, 1);
   --ease-spring: cubic-bezier(.34, 1.36, .64, 1);
-  --sidebar-w: 248px;
   --sidebar-toggle-ms: 200ms;
   --thread-max: 812px;
   --queue-offset: 0px;
@@ -109,6 +108,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
 /* ----------------------------- shell ------------------------------ */
 .app {
+  --sidebar-w: clamp(220px, var(--sidebar-preferred, 260px), min(480px, 100vw - 440px));
   position: relative; display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -316,7 +316,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .group-create:focus-visible, .session-group-toggle:focus-visible, .group-actions:focus-visible { outline-offset: -2px; }
 .session-group-toggle .count { color: var(--text-4); font-size: 10.5px; }
 .session-group-toggle:hover .count { color: var(--accent-fg); }
-.session-group-toggle .chev { display: grid; place-items: center; }
+.session-group-toggle .chev { display: grid; place-items: center; margin-left: auto; flex: none; }
 .session-group-toggle .chev svg { width: 12px; height: 12px; }
 .session-group-toggle.open .chev { transform: rotate(90deg); }
 .project-group + .project-group { margin-top: 9px; }
@@ -328,9 +328,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .project-group .project-action { flex: none; }
 .folder-default { display: inline-flex; }
 .folder-default svg { width: 12px; height: 12px; fill: currentColor; }
-@media (hover: hover) and (pointer: fine) and (min-width: 901px) {
-  .project-action { width: 26px; opacity: 0; }
-  .session-group-head:hover .project-action, .session-group-head:focus-within .project-action { opacity: 1; }
+@media (hover: hover) and (pointer: fine) and (min-width: 721px) {
+  .project-action { opacity: 0; transition: opacity .12s; }
+  .session-group-head:is(:hover, :focus-within, :has([aria-haspopup][aria-expanded="true"])) .project-action { opacity: 1; }
 }
 .session-scroll [draggable] { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .session-scroll [draggable="true"] { cursor: grab; }
@@ -363,7 +363,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .group-more:hover { background: var(--bg-hover); color: var(--accent-fg); }
 .group-more:focus-visible { outline-offset: -2px; }
 .group-empty { padding: 2px 10px 8px 28px; font-size: 12px; line-height: 1.5; color: var(--text-4); }
-.group-divider { margin: 8px 10px; height: 1px; background: color-mix(in srgb, var(--text-3) 24%, transparent); }
 .group-menu .mi-label { overflow-wrap: anywhere; }
 
 .session-more {
@@ -1700,7 +1699,7 @@ html[data-skin="codex"] {
 html[data-skin="codex"][data-theme="light"] {
   color-scheme: light;
   --ink: #e4e4e4; --paper: #f7f7f7;
-  --bg-app: #ffffff; --bg-chat: #ffffff; --bg-sidebar: #f7f7f7;
+  --bg-app: #ffffff; --bg-chat: #ffffff; --bg-sidebar: #fafafa;
   --topbar-bg: #ffffff; --topbar-border: #f0f0f0;
   --bg-elev: #ffffff; --bg-elev-2: #f7f7f7; --bg-elev-3: #eeeeee;
   --bg-code: #f7f7f7; --bg-inline-code: #f0f0f0; --code-head: #f3f3f3; --brand-tile: #ebebeb;
@@ -1720,7 +1719,7 @@ html[data-skin="codex"][data-theme="light"] {
 html[data-skin="codex"][data-theme="dark"] {
   color-scheme: dark;
   --ink: #373737; --paper: #242424;
-  --bg-app: #181818; --bg-chat: #181818; --bg-sidebar: #202020;
+  --bg-app: #181818; --bg-chat: #181818; --bg-sidebar: #232323;
   --topbar-bg: #181818; --topbar-border: #262626;
   --bg-elev: #202020; --bg-elev-2: #242424; --bg-elev-3: #303030;
   --bg-code: #242424; --bg-inline-code: #252525; --code-head: #2a2a2a; --brand-tile: #f2f2f2;
@@ -1795,17 +1794,105 @@ html[data-skin="codex"] .send, html[data-skin="codex"] .to-bottom { border-radiu
 html[data-skin="codex"] .send[disabled] { background: var(--text-disabled); color: var(--bg-chat); }
 html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hover { background: var(--red); color: var(--on-danger); }
 
-@media screen and (min-width: 901px) {
+/* 桌面网页和 Mac 窄窗口共用侧栏。触屏保留抽屉和较大的点击区域。 */
+@media screen and (min-width: 901px), screen and (min-width: 721px) and (pointer: fine) {
   .topbar { min-height: calc(46px + var(--sat)); padding-left: max(18px, var(--sal)); }
   .app.sidebar-hidden .topbar { padding-left: max(8px, var(--sal)); gap: 26px; }
   .sidebar { padding-top: var(--sat); }
   .sidebar-head { flex: none; min-height: 46px; padding: 0 0 0 4px; margin: 0 -2px 8px 0; }
+  .sidebar-head .brand-name { font-size: 17px; font-weight: 600; line-height: 24px; letter-spacing: 0; }
   .sidebar-controls .icon-btn { width: 32px; height: 32px; }
-  /* Mac 客户端把按钮单独放在窗口控制键旁边。 */
-  .sidebar:has(> #menuBtn) { padding-top: 10px; }
+  .sidebar-controls .icon-btn svg { width: 16px; height: 16px; stroke-width: 1.8; }
+
+  /* 旧版 Mac 壳也会注入带 !important 的标题栏高度和顶边距。 */
+  html.mac-shell .topbar { height: 52px !important; min-height: 52px; }
+  html.mac-shell .app.sidebar-hidden .topbar { padding-left: 88px !important; }
+  html.mac-shell .sidebar > #menuBtn { position: absolute; top: 10px; right: 8px; z-index: 5; }
+  html.mac-shell .sidebar .sidebar-head { margin: 52px 6px 8px; padding: 0 !important; min-height: 40px; }
+  .mac-shell .brand { flex: none; }
+  .pi-version {
+    min-width: 0; margin-left: auto; padding: 2px 6px; border-radius: 4px; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; font-size: 10px; font-variant-numeric: tabular-nums; line-height: 16px;
+    background: color-mix(in srgb, var(--text-1) 5%, transparent); color: var(--text-3);
+  }
+  .pi-version:is(:hover, :focus-visible) { color: var(--text-1); background: color-mix(in srgb, var(--text-1) 8%, transparent); }
+
+  .sidebar-actions { display: flex; flex: none; gap: 6px; margin-inline: -2px; }
+  .sidebar-actions > button { justify-content: center; gap: 6px; height: 36px; font-size: 14px; font-weight: 500; }
+  .sidebar-actions .new-chat { flex: 1; min-width: 0; }
+  .sidebar-actions .new-chat kbd { right: 10px; font: 10px var(--font-mono); }
+  .sidebar-actions .group-create { flex: 0 0 36px; width: 36px; padding: 0; }
+  .sidebar-actions .group-create span { display: none; }
+  .sidebar-actions > button svg { width: 18px; height: 18px; }
+  .sidebar .search { height: 38px; margin: 0 -2px 8px; gap: 7px; padding: 3px 3px 3px 10px; }
+  .sidebar .search input { font-size: 14px; }
+  .sidebar .search-close { width: 28px; height: 28px; border-radius: 8px; }
+
+  .session-scroll { margin-top: 0; padding-top: 16px; padding-left: 8px; }
+  .sidebar-actions[hidden] + .session-scroll { padding-top: 0; }
+  .project-group + .project-group { margin-top: 6px; }
+  .session-group-head { margin: 0; gap: 0; align-items: center; }
+  .session-group-toggle .count { display: none; }
+  .session-group-head .project-toggle { padding: 0 8px; font-size: 14px; font-weight: 400; }
+  .project-toggle:has(small) { padding-block: 4px; }
+  .project-toggle .chev { width: 12px; opacity: .65; transition: transform .16s, opacity .12s; }
+  .project-toggle .chev svg { width: 11px; height: 11px; }
+  .project-toggle.open:not(:hover, :focus-visible) .chev { opacity: 0; }
+  .project-action { width: 28px; min-height: 28px; border-radius: 8px; }
+  .project-action[data-project-remove] svg { width: 14px; height: 14px; }
+  .group-items { padding-left: 0; }
+  .group-items:not(:empty) { margin-top: 1px; }
+  .group-empty { padding-left: 32px; }
+  .group-more { min-height: 30px; padding: 0 8px; gap: 8px; }
+  .group-more svg { width: 16px; }
+  .session-scroll .session-wrap:not(.search-hit) .session-item {
+    min-height: 30px; margin: 0; padding: 0 42px 0 32px;
+  }
+  .session-wrap:not(.search-hit) + :is(.session-wrap, .group-more) { margin-top: 1px; }
+  .session-scroll .session-item .t { font-size: 14px; line-height: 20px; }
+  .session-scroll .session-label { gap: 1px; }
+  .session-label .workspace-caption { font-size: 12px; line-height: 16px; }
+  .session-scroll .session-wrap.pinned .session-item:has(.workspace-caption) { min-height: 48px; }
+  .session-scroll .session-wrap:not(.search-hit) .session-item .m,
+  .session-scroll .session-action:is(.pin, .archive) { display: none; }
+  .session-scroll .session-wrap .session-action.more { width: 26px; height: 26px; border-radius: 7px; right: 8px; }
+  .session-scroll .session-action.more svg { width: 17px; height: 17px; }
+  .session-scroll .session-action.more[aria-expanded="true"] { opacity: 1; }
+  .session-scroll .session-item .row :is(.session-spin, .error-dot, .unread-dot) {
+    position: absolute; left: 18px; top: 50%; translate: -50% -50%;
+  }
+  .session-scroll .session-item .row .session-spin { width: 12px; height: 12px; }
+  .session-scroll .pinned .session-item:has(.workspace-caption) .row :is(.session-spin, .error-dot, .unread-dot) { top: 16px; }
+  .sidebar-menu { min-width: min(192px, calc(100vw - 16px)); }
+  .sidebar-menu .menu-item { min-height: 36px; padding: 6px 10px; gap: 10px; font-size: 14px; }
+  .sidebar-menu .menu-sep { margin: 4px 6px; }
+  .settings-menu .menu-item { padding: 0 9px; font-size: 14px; }
+  :is(.sidebar-menu, .settings-menu) .mi-ico svg { width: 16px; height: 16px; stroke-width: 1.8; }
+
   html[data-skin="codex"] .sidebar { border-right: 0; }
-  html[data-skin="codex"] .new-chat { height: 32px; }
-  html[data-skin="codex"] .session-item { padding-block: 5px; }
+  html[data-skin="codex"] .sidebar-actions > button {
+    justify-content: center; padding: 0; border: 1px solid color-mix(in srgb, var(--text-1) 8%, transparent);
+    background: color-mix(in srgb, var(--text-1) 4%, transparent); color: var(--text-1);
+  }
+  html[data-skin="codex"] .sidebar-actions > button:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--text-1) 8%, transparent); }
+  html[data-skin="codex"] .sidebar-actions > button:active { background: color-mix(in srgb, var(--text-1) 12%, transparent); }
+  html[data-skin="codex"] .sidebar-actions > button svg { width: 18px; height: 18px; }
+  html[data-skin="codex"] .sidebar .search {
+    margin: 0 -2px 8px; padding-inline: 10px 3px; border-color: color-mix(in srgb, var(--text-1) 8%, transparent);
+    background: var(--bg-chat); border-radius: 12px;
+  }
+  html[data-skin="codex"] .sidebar .search:focus-within { border-color: color-mix(in srgb, var(--link) 52%, transparent); }
+  html[data-skin="codex"] .session-scroll {
+    --bg-hover: color-mix(in srgb, var(--text-1) 5%, transparent);
+    --bg-selected: color-mix(in srgb, var(--text-1) 10%, transparent);
+  }
+  html[data-skin="codex"] .project-group .project-toggle { color: var(--text-1); font-weight: 400; }
+  html[data-skin="codex"] .project-toggle > svg { color: var(--text-3); }
+  html[data-skin="codex"] .session-scroll .session-item.active .t { font-weight: 400; }
+  html[data-skin="codex"] .sidebar-menu { border-radius: 13px; }
+  html[data-skin="codex"] .sidebar-menu .menu-item { border-radius: 8px; }
+  html[data-skin="codex"] :is(.sidebar-menu, .settings-menu) .menu-item:not(.danger, .active, .tool-version) { color: var(--text-1); }
+  html[data-skin="codex"] #sidebarTools { width: 34px; height: 34px; margin-left: -2px; margin-right: 4px; }
   html[data-skin="codex"] .workspace { height: 38px; }
   html[data-skin="codex"] .bubble { max-width: 77%; }
   html[data-skin="codex"] .markdown, html[data-skin="codex"] .bubble { font-size: 13px; line-height: 21px; }
@@ -1827,7 +1914,7 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   .session-wrap.running .session-item .m { display: block; }
 }
 
-@media screen and (max-width: 900px) {
+@media screen and (max-width: 900px) and ((max-width: 720px) or (pointer: coarse) or (pointer: none)) {
   html, body { overflow: hidden; overscroll-behavior: none; }
   .app, .app.sidebar-hidden { grid-template-columns: minmax(0, 1fr); }
   .app {
@@ -1923,7 +2010,7 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   .composer-workspace { font-size: 13px; }
   .ctx-warn-close { width: 30px; height: 30px; }
   .session-item { min-height: 44px; }
-  .group-create, .session-group-toggle, .group-actions, .group-more { min-height: 44px; font-size: 14px; }
+  .new-chat, .group-create, .session-group-toggle, .group-actions, .group-more { min-height: 44px; font-size: 14px; }
   .group-actions { width: 44px; }
   .menu-item, .settings-menu .menu-item { min-height: 44px; padding: 9px 10px; font-size: 14px; }
   .modal-layer { padding: calc(16px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left)); }

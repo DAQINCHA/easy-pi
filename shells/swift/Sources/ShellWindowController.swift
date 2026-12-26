@@ -132,10 +132,11 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
         let isRemote = host.isLocal ? "false" : "true"
         let css = """
         .app { border-top: 0 !important; }
-        .topbar { height: 53px !important; }
-        .sidebar-head { padding-top: 38px !important; }
-        .app.sidebar-hidden .topbar { padding-left: calc(var(--easy-pi-shell-left, \(inset)px) + 74px) !important; }
-        .sidebar > #menuBtn { position: absolute; top: 11px; right: 10px; z-index: 5; }
+        /* 旧版网页没有 Mac 专用布局，保留它的窗口控制键留白。 */
+        html:not(.mac-shell) .topbar { height: 53px !important; }
+        html:not(.mac-shell) .sidebar-head { padding-top: 38px !important; }
+        html:not(.mac-shell) .app.sidebar-hidden .topbar { padding-left: calc(var(--easy-pi-shell-left, \(inset)px) + 74px) !important; }
+        html:not(.mac-shell) .sidebar > #menuBtn { position: absolute; top: 11px; right: 10px; z-index: 5; }
         #easyPiHostSwitch {
           display: inline-flex; align-items: center; gap: 5px; height: 28px; max-width: 170px; padding: 0 9px;
           border-radius: var(--radius); border: 1px solid var(--border); background: var(--paper); color: var(--text-2);
@@ -184,9 +185,9 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
             else if (toggle.parentElement !== sidebar) sidebar.appendChild(toggle);
           }
 
-          var newChat = document.querySelector('.new-chat');
-          if (newChat) {
-            var contentLeft = newChat.getBoundingClientRect().left;
+          var mark = sidebar.querySelector('.brand-mark') || sidebar.querySelector('.new-chat');
+          if (mark) {
+            var contentLeft = mark.getBoundingClientRect().left - sidebar.getBoundingClientRect().left;
             document.documentElement.style.setProperty('--easy-pi-shell-left', contentLeft + 'px');
             window.webkit.messageHandlers.shellLayout.postMessage({ contentLeft: contentLeft });
           }
@@ -195,7 +196,7 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
             var nodes = [document.getElementById('menuBtn'), document.getElementById('sidebarResizer'), document.getElementById('easyPiHostSwitch')];
             var extras = document.querySelectorAll('.topbar-right button, .topbar-title button');
             for (var j = 0; j < extras.length; j++) if (nodes.indexOf(extras[j]) === -1) nodes.push(extras[j]);
-            if (!collapsed) nodes.push(document.querySelector('.sidebar-head .brand'));
+            if (!collapsed) nodes.push(sidebar.querySelector('.brand'), document.getElementById('piVersionBadge'));
             var out = [];
             for (var i = 0; i < nodes.length; i++) {
               if (!nodes[i]) continue;

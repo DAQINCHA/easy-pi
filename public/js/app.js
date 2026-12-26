@@ -5,7 +5,11 @@ import {
 
 const $ = (id) => document.getElementById(id);
 
+const isMacShell = Boolean(window.webkit?.messageHandlers?.shellLayout);
+if (isMacShell) document.documentElement.classList.add("mac-shell");
+
 const EL_IDS = {
+  sidebarActions: "sidebarActions", newFolder: "newFolderBtn", piVersionBadge: "piVersionBadge",
   app: "app", scrim: "scrim", sidebar: "sidebar", resizer: "sidebarResizer",
   rail: "messageRail", railTicks: "railTicks", railTip: "railTip",
   sessionList: "sessionList", search: "sessionSearch", searchBtn: "sidebarSearchButton",
@@ -368,24 +372,31 @@ function sessionItemHtml(session, now = Date.now(), draftsMap = null) {
   const running = Boolean(rt?.running) || (active && state.streaming);
   const errored = !running && Boolean(rt?.errored);
   const unread = !running && !errored && Boolean(rt?.unread);
-  const label = session.name || session.title;
+  const label = session.name || session.title || "未命名会话";
+  const age = relativeTime(session.updatedAt, now);
+  const title = [label, state.workspaceGroups && session.cwd, age].filter(Boolean).join(" · ");
   const pinned = Boolean(session.pinned) && !session.archived;
   const hasDraft = !active && Boolean(draftTextFor(session.file, draftsMap));
   const f = escapeHtml(session.file);
-  const origin = pinned && state.workspaceGroups ? workspaceCaption(session.cwd) : "";
+  let origin = "";
+  if (pinned && state.workspaceGroups) origin = workspaceCaption(session.cwd);
+  else if (pinned && state.sessionGroups) {
+    const { groups, byFile } = state.sessionGroups;
+    origin = folderCaption(groups.find((g) => g.id === byFile[session.file])?.name || "未分组");
+  }
   const dot = running ? '<span class="session-spin" title="正在工作"></span>'
     : errored ? '<span class="error-dot" title="模型错误，会话已终止"></span>'
     : unread ? '<span class="unread-dot" title="已完成，未读"></span>' : "";
-  const pinLabel = pinned ? "取消置顶" : "置顶会话";
+  const pinLabel = pinned ? "取消置顶" : "置顶";
   const draggable = !state.workspaceGroups && !!state.sessionGroups?.groups.length && !state.sessionGroups.error;
   const ops = session.archived ? "" :
     `<button class="session-action pin${pinned ? " on" : ""}" type="button" data-pin-file="${f}" title="${pinLabel}" aria-label="${pinLabel}">${ICON("pin")}</button>` +
-    `<button class="session-action archive" type="button" data-archive-file="${f}" title="归档会话" aria-label="归档会话">${ICON("archive")}</button>`;
+    `<button class="session-action archive" type="button" data-archive-file="${f}" title="归档" aria-label="归档">${ICON("archive")}</button>`;
   return `<div class="session-wrap${active ? " active" : ""}${session.archived ? " archived" : ""}${pinned ? " pinned" : ""}${running ? " running" : ""}">` +
-    `<button class="session-item${active ? " active" : ""}" data-file="${f}" draggable="${draggable}">` +
+    `<button class="session-item${active ? " active" : ""}" data-file="${f}" draggable="${draggable}" title="${escapeHtml(title)}"${active ? ' aria-current="true"' : ""}>` +
     `<span class="row"><span class="session-label"><span class="t">${escapeHtml(label)}</span>${origin}</span>${hasDraft ? '<span class="draft-tag" title="有未发出的草稿">草稿</span>' : ""}${dot}</span>` +
-    `<span class="m">${escapeHtml(relativeTime(session.updatedAt, now))}</span></button>${ops}` +
-    `<button class="session-action more" type="button" data-menu-file="${f}" title="会话操作" aria-label="会话操作">${ICON("dots")}</button></div>`;
+    `<span class="m">${escapeHtml(age)}</span></button>${ops}` +
+    `<button class="session-action more" type="button" data-menu-file="${f}" title="会话选项" aria-label="会话选项 · ${escapeHtml(label)}" aria-haspopup="menu" aria-expanded="false">${ICON("dots")}</button></div>`;
 }
 
 let lastSessionsHtml = "";
@@ -426,7 +437,7 @@ function searchHitHtml(hit) {
     `<span class="row"><span class="t">${highlightSearchText(hit.name || hit.title || "未命名会话", state.filter)}</span>` +
     `${hit.archived ? '<span class="hit-tag">已归档</span>' : ""}<span class="hit-tag">${hit.match === "title" ? "标题匹配" : "对话匹配"}</span></span>` +
     `${state.workspaceGroups ? workspaceCaption(hit.cwd) : ""}${hit.snippet ? `<span class="hit-snippet">${highlightSearchText(hit.snippet, state.filter)}</span>` : ""}</button>` +
-    `<button class="session-action more" type="button" data-menu-file="${f}" title="会话操作" aria-label="会话操作">${ICON("dots")}</button></div>`;
+    `<button class="session-action more" type="button" data-menu-file="${f}" title="会话选项" aria-label="会话选项" aria-haspopup="menu" aria-expanded="false">${ICON("dots")}</button></div>`;
 }
 
 const searchApiErrorMessage = (status, err) => status === 404
@@ -482,7 +493,7 @@ function updateSessionSearch(event) {
   state.filter = el.search.value;
   const query = state.filter.trim();
   clearSessionSearch();
-  el.newChat.hidden = Boolean(query);
+  el.sidebarActions.hidden = Boolean(query);
   if (!query) {
     if (hadQuery) { renderSessions(); el.sessionList.scrollTop = state.scrollBeforeSearch; }
     return;
@@ -571,9 +582,12 @@ function workspaceLabel(path) {
   return name;
 }
 
+function folderCaption(name, title = name) {
+  return `<span class="workspace-caption" title="${escapeHtml(title)}">${ICON("folder-open")}${escapeHtml(name)}</span>`;
+}
+
 function workspaceCaption(path) {
-  if (!path) return "";
-  return `<span class="workspace-caption" title="${escapeHtml(path)}">${ICON("folder")}${escapeHtml(workspaceLabel(path))}</span>`;
+  return path ? folderCaption(workspaceLabel(path), path) : "";
 }
 
 function savedPaths(key) {
@@ -599,6 +613,42 @@ function removeWorkspace(path) {
   });
 }
 
+// 工作区和团队文件夹共用一套行结构，只区分可用的操作和列表分页方式。
+function sessionGroupHtml({ id, name, rows, kind, total = rows.length, subtitle, draggable, preferred }, now, drafts) {
+  const project = kind === "project", folder = kind === "folder";
+  const key = escapeHtml(id), label = escapeHtml(name), open = !state.collapsedGroups.has(id);
+  const icon = kind === "pinned" ? "pin" : kind === "archived" ? "archive" : "folder-open";
+  const title = project ? key : draggable ? "拖动调整文件夹顺序" : label;
+  const current = project && id === state.workspace ? " is-current" : "";
+  const drop = folder ? ` data-drop-group="${key}"` : "";
+  let html = `<section class="project-group${current}"${drop}><div class="session-group-head">` +
+    `<button class="session-group-toggle project-toggle${open ? " open" : ""}" type="button" data-toggle-group="${key}" aria-expanded="${open}" title="${title}"${draggable ? ' draggable="true"' : ""}>` +
+    `${ICON(icon)}<span class="group-name">${label}${subtitle ? `<small>${escapeHtml(subtitle)}</small>` : ""}</span>` +
+    (preferred ? `<span class="folder-default" title="本机默认">${ICON("star")}</span>` : "") +
+    (state.sessionGroups ? `<span class="count">${total}</span>` : "") +
+    `<span class="chev">${ICON("right")}</span></button>`;
+  if (project || (folder && state.workspaceLocked)) {
+    html += `<button class="group-actions project-action" type="button" data-${project ? "project" : "group"}-new="${key}" title="新建会话" aria-label="在${label}中新建会话">${ICON("plus")}</button>`;
+  }
+  if (project) html += `<button class="group-actions project-action" type="button" data-project-remove="${key}" title="从侧栏移除" aria-label="从侧栏移除${label}">${ICON("x")}</button>`;
+  if (folder) html += `<button class="group-actions project-action" type="button" data-group-menu="${key}" title="文件夹选项" aria-haspopup="menu" aria-expanded="false" aria-label="${label}的文件夹选项">${ICON("dots")}</button>`;
+  html += "</div>";
+  if (open) {
+    const allPinned = kind === "pinned" && (state.workspaceGroups || state.workspaceLocked);
+    const expandable = kind !== "ungrouped" && !allPinned && total > GROUP_PREVIEW_LIMIT;
+    const full = state.fullGroups.has(id);
+    html += '<div class="group-items">';
+    for (const row of expandable && !full ? rows.slice(0, GROUP_PREVIEW_LIMIT) : rows) html += sessionItemHtml(row, now, drafts);
+    if (!rows.length && project) html += '<div class="group-empty">暂无对话</div>';
+    if (expandable) {
+      const text = full ? "收起" : `展开全部 ${total} 条`;
+      html += `<button class="group-more" type="button" data-group-more="${key}" aria-expanded="${full}" aria-label="${text} · ${label}">${ICON("down")}${text}</button>`;
+    }
+    html += "</div>";
+  }
+  return html + "</section>";
+}
+
 function renderWorkspaceGroups(list, now, drafts) {
   const removed = savedPaths(REMOVED_KEY);
   const groups = new Map(state.workspaceGroups.map((g) => [g.path, { ...g, rows: [] }]));
@@ -619,36 +669,11 @@ function renderWorkspaceGroups(list, now, drafts) {
     if (names.has(name)) duplicates.add(name);
     names.add(name);
   }
-  function section(id, label, rows, total, isPinned = false) {
-    const key = escapeHtml(id), name = escapeHtml(label), open = !state.collapsedGroups.has(id);
-    const full = isPinned || state.fullGroups.has(id);
-    const current = !isPinned && state.workspace === id;
-    const title = isPinned ? name : key;
-    const sub = !isPinned && duplicates.has(label) ? `<small>${escapeHtml(id.slice(0, id.lastIndexOf("/")) || "/")}</small>` : "";
-    parts.push(`<section class="project-group${current ? " is-current" : ""}"><div class="session-group-head">` +
-      `<button class="session-group-toggle project-toggle${open ? " open" : ""}" type="button" data-toggle-group="${key}" aria-expanded="${open}" title="${title}">` +
-      `${ICON(isPinned ? "pin" : "folder")}<span class="group-name">${name}${sub}</span><span class="chev">${ICON("right")}</span></button>`);
-    if (!isPinned) {
-      parts.push(`<button class="group-actions project-action" type="button" data-project-new="${key}" title="新建对话" aria-label="在${name}中新建对话">${ICON("plus")}</button>` +
-        `<button class="group-actions project-action" type="button" data-project-remove="${key}" title="从侧栏移除" aria-label="从侧栏移除${name}">${ICON("x")}</button>`);
-    }
-    parts.push("</div>");
-    if (open) {
-      parts.push('<div class="group-items">');
-      for (const row of full ? rows : rows.slice(0, GROUP_PREVIEW_LIMIT)) parts.push(sessionItemHtml(row, now, drafts));
-      if (!rows.length) parts.push('<div class="group-empty">暂无对话</div>');
-      if (!isPinned && total > GROUP_PREVIEW_LIMIT) {
-        const text = full ? "收起" : `展开全部 ${total} 条`;
-        parts.push(`<button class="group-more" type="button" data-group-more="${key}" aria-expanded="${full}" aria-label="${text} · ${name}">${ICON("down")}${text}</button>`);
-      }
-      parts.push("</div>");
-    }
-    parts.push("</section>");
-  }
-  if (pinned.length) section("pinned", "置顶", pinned, pinned.length, true);
+  if (pinned.length) parts.push(sessionGroupHtml({ id: "pinned", name: "置顶", rows: pinned, kind: "pinned" }, now, drafts));
   for (const { path, name, count, rows } of groups.values()) {
     if (removed.has(path) || (!rows.length && path !== state.workspace)) continue;
-    section(path, name, rows, Math.max(count, rows.length));
+    const subtitle = duplicates.has(name) ? path.slice(0, path.lastIndexOf("/")) || "/" : "";
+    parts.push(sessionGroupHtml({ id: path, name, rows, kind: "project", total: Math.max(count, rows.length), subtitle }, now, drafts));
   }
   if (!parts.length) parts.push(`<div class="session-empty">${removed.size ? "可在输入框左下角的工作区菜单恢复已移除的工作区" : "选择工作区后开始新对话"}</div>`);
   paintSessions(parts);
@@ -670,6 +695,7 @@ function renderSessions() {
   // 后台更新列表时保留拖动中的节点，松手后再补画。
   if (el.sessionList.classList.contains("moving-session")) return;
   const query = state.filter.trim();
+  el.newFolder.hidden = Boolean(state.workspaceGroups || !state.sessionGroups || state.sessionGroups.error);
   if (query) return renderSessionSearch();
   const list = sessionsForSidebar();
   const now = Date.now();
@@ -686,38 +712,22 @@ function renderSessions() {
   }
   const parts = [];
   if (error) parts.push(`<div class="session-empty search-error">${escapeHtml(error)}</div>`);
-  else if (state.sessionGroups) parts.push(`<button class="group-create" type="button" data-create-group>${ICON("folder-plus")}新建文件夹</button>`);
-  const pushGroup = (id, name, rows, custom = false) => {
-    const open = !state.collapsedGroups.has(id), label = escapeHtml(name), key = escapeHtml(id);
-    const drag = custom && id !== defaultFolder() && groups.length > 1 && !error ? ' draggable="true" title="拖动调整文件夹顺序"' : "";
-    parts.push(`<div class="session-group-head"><button class="session-group-toggle${open ? " open" : ""}" type="button" data-toggle-group="${key}" aria-expanded="${open}"${drag}>` +
-      `<span class="chev">${ICON("right")}</span><span class="group-name" title="${label}">${label}</span>${custom && id === defaultFolder() ? '<span class="folder-default" title="本机默认">' + ICON("star") + "</span>" : ""}<span class="count">${rows.length}</span></button>`);
-    if (custom) parts.push(`<button class="group-actions" type="button" data-group-menu="${key}" title="文件夹操作" aria-label="管理文件夹「${label}」">${ICON("dots")}</button>`);
-    parts.push("</div>");
-    if (!open) return;
-    if (!rows.length) return parts.push('<div class="group-empty">拖动会话到这里，或点「…」移入</div>');
-    parts.push('<div class="group-items">');
-    const full = state.fullGroups.has(id);
-    // 会话列表已按最近更新时间排列，按文件夹展示时保留了这个顺序。
-    const visible = full ? rows : rows.slice(0, GROUP_PREVIEW_LIMIT);
-    for (const s of visible) parts.push(sessionItemHtml(s, now, drafts));
-    if (rows.length > GROUP_PREVIEW_LIMIT) {
-      const text = full ? "收起" : `展开全部 ${rows.length} 条`;
-      parts.push(`<button class="group-more" type="button" data-group-more="${key}" aria-expanded="${full}" aria-label="${text} · ${label}">${ICON("down")}${text}</button>`);
-    }
-    parts.push("</div>");
-  };
-  if (pinned.length) pushGroup("pinned", "置顶", pinned);
+  if (pinned.length) parts.push(sessionGroupHtml({ id: "pinned", name: "置顶", rows: pinned, kind: "pinned" }, now, drafts));
   const preferred = defaultFolder();
+  const canReorder = groups.filter((g) => g.id !== preferred).length > 1 && !error;
   const ordered = preferred ? [...groups].sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred)) : groups;
-  for (const g of ordered) {
-    parts.push(`<div data-drop-group="${escapeHtml(g.id)}">`);
-    pushGroup(g.id, g.name, grouped.get(g.id), true);
-    parts.push("</div>");
+  for (const { id, name } of ordered) {
+    parts.push(sessionGroupHtml({
+      id, name, rows: grouped.get(id), kind: "folder", preferred: id === preferred,
+      draggable: id !== preferred && canReorder,
+    }, now, drafts));
   }
-  if (ungrouped.length && (pinned.length || groups.length)) parts.push('<div class="group-divider"></div>');
-  for (const s of ungrouped) parts.push(sessionItemHtml(s, now, drafts));
-  if (archived.length) pushGroup("archived", "归档", archived);
+  if (state.sessionGroups && (ungrouped.length || groups.length)) {
+    parts.push(sessionGroupHtml({ id: "ungrouped", name: "未分组", rows: ungrouped, kind: "ungrouped" }, now, drafts));
+  } else {
+    for (const s of ungrouped) parts.push(sessionItemHtml(s, now, drafts));
+  }
+  if (archived.length) parts.push(sessionGroupHtml({ id: "archived", name: "已归档", rows: archived, kind: "archived" }, now, drafts));
   if (!list.length && !groups.length) parts.push('<div class="session-empty">还没有会话<br>发一条消息就会出现在这里</div>');
   if (state.sessionsHasMore) parts.push('<button class="session-more" type="button" data-load-more><span>加载更早的会话</span></button>');
   paintSessions(parts);
@@ -1034,7 +1044,7 @@ async function switchToWorkspace(path) {
     if (!state.needsWorkspace && data.workspace === state.workspace) { renderSessions(); return; }
     state.piVersion = data.piVersion || state.piVersion;
     await newSession({ workspace: data.workspace });
-    if (window.innerWidth <= 900) closeMobileSidebar();
+    if (useSidebarDrawer()) closeMobileSidebar();
     if (!data.saved) toast("工作区已切换，但无法保存选择 · " + (data.saveError || "未知原因"), "error");
   } catch (e) { toast("切换工作区失败 · " + e.message, "error"); }
   finally { state.switching = false; }
@@ -1043,6 +1053,13 @@ async function switchToWorkspace(path) {
 /* ------------------------------------------------------------------ */
 /* header + composer chips                                             */
 /* ------------------------------------------------------------------ */
+
+async function copyPiVersion() {
+  const version = currentPiVersion();
+  if (!version) return;
+  try { await copyText(version); toast("版本号已复制"); }
+  catch { toast("复制失败，版本号为 " + version, "error"); }
+}
 
 function currentPiVersion() {
   return state.piVersion === "unknown" ? "" : state.piVersion;
@@ -1065,6 +1082,8 @@ function updateHeader() {
   if (layoutChanged && window.__easyPiShellLayout) window.dispatchEvent(new window.Event("resize"));
   const version = currentPiVersion();
   el.brand.title = version ? "Pi " + version : "";
+  el.piVersionBadge.hidden = !isMacShell || !version;
+  el.piVersionBadge.textContent = el.brand.title;
   document.title = title + (state.workspaceLocked ? " · Easy Pi 团队空间" : " · Easy-Pi WebUI");
 }
 
@@ -2416,10 +2435,11 @@ async function ensureLiveSession() {
 
 async function newSession(options = {}) {
   if (state.needsWorkspace && !options.workspace) return openWorkspacePicker();
-  const workspace = options.workspace || state.workspace, groupId = defaultFolder(workspace);
+  const workspace = options.workspace || state.workspace;
+  const groupId = options.groupId ?? defaultFolder(workspace);
   if (!await loadSessionSnapshot("/api/session/new", groupId ? { groupId } : {}, workspace)) return false;
   const epoch = state.sessionEpoch;
-  if (window.innerWidth > 900) el.input.focus();
+  if (!useSidebarDrawer()) el.input.focus();
   await applySavedDefaults();
   return epoch === state.sessionEpoch;
 }
@@ -4078,6 +4098,10 @@ function editSessionGroup(group = null, file) {
 function openGroupMenu(anchor, id) {
   const group = state.sessionGroups?.groups.find((g) => g.id === id);
   if (!group) return;
+  const preferred = defaultFolder();
+  const movable = state.sessionGroups.groups.filter((g) => g.id !== preferred);
+  const index = movable.indexOf(group);
+  const move = (target, position) => saveSessionGroup({ action: "reorder", id, targetId: target.id, position });
   openMenu(anchor, [
     state.workspaceLocked && { label: id === defaultFolder() ? "取消本机默认" : "设为本机默认", icon: "star", onClick: () => {
       const next = id === defaultFolder() ? "" : id;
@@ -4086,7 +4110,10 @@ function openGroupMenu(anchor, id) {
       renderSessions();
       toast(next ? "本机在这个工作区新建的会话将放入「" + group.name + "」" : "已取消本机默认文件夹");
     } },
-    { label: "重命名文件夹", icon: "edit", onClick: () => editSessionGroup(group) },
+    { label: "重命名", icon: "edit", onClick: () => editSessionGroup(group) },
+    index > 0 && { label: "上移", icon: "arrow-up", onClick: () => move(movable[index - 1], "before") },
+    index >= 0 && index < movable.length - 1 && { label: "下移", icon: "arrow-down", onClick: () => move(movable[index + 1], "after") },
+    { sep: true },
     { label: "删除文件夹", icon: "trash", danger: true, onClick: () => {
       const modal = openModal({
         title: "删除文件夹",
@@ -4097,7 +4124,7 @@ function openGroupMenu(anchor, id) {
         } }],
       });
     } },
-  ], { align: "right" }).querySelector(".menu-item")?.focus();
+  ], { align: "right", className: "sidebar-menu" }).querySelector(".menu-item")?.focus();
 }
 
 function openMoveMenu(anchor, file) {
@@ -4107,13 +4134,13 @@ function openMoveMenu(anchor, file) {
   openMenu(anchor, [
     { label: "移至文件夹", labelOnly: true },
     ...groups.map((g) => ({
-      label: g.name, icon: "folder", active: g.id === current,
+      label: g.name, icon: "folder-open", active: g.id === current,
       onClick: () => { if (g.id !== current) void saveSessionGroup({ action: "move", id: g.id, file }); },
     })),
     { sep: true },
-    { label: "新建文件夹", icon: "folder-plus", onClick: () => editSessionGroup(null, file) },
+    { label: "新建文件夹并移入", icon: "folder-plus", onClick: () => editSessionGroup(null, file) },
     current && { label: "移出文件夹", icon: "x", onClick: () => saveSessionGroup({ action: "move", id: null, file }) },
-  ], { align: "left", className: "group-menu" }).querySelector(".menu-item")?.focus();
+  ], { align: "left", className: "sidebar-menu group-menu" }).querySelector(".menu-item")?.focus();
 }
 
 function openSessionMenu(anchor, file) {
@@ -4121,17 +4148,17 @@ function openSessionMenu(anchor, file) {
   if (!s) return;
   const groups = state.sessionGroups;
   openMenu(anchor, [
-    { label: "重命名", icon: "edit", onClick: () => renameSession(s) },
-    groups && !groups.error && { label: "移至文件夹", icon: "folder", sub: groups.groups.find((g) => g.id === groups.byFile[file])?.name, onClick: () => openMoveMenu(anchor, file) },
-    { label: "复制会话 ID", icon: "copy", onClick: () => copySessionId("s:" + s.id) },
+    { label: s.pinned ? "取消置顶" : "置顶", icon: "pin", onClick: () => setSessionFlag("/api/pin", { file, pinned: !s.pinned }, s.pinned ? "已取消置顶" : "已置顶") },
+    { label: "修改会话名", icon: "edit", onClick: () => renameSession(s) },
+    groups && !groups.error && { label: "移至文件夹", icon: "folder-open", sub: groups.groups.find((g) => g.id === groups.byFile[file])?.name, onClick: () => openMoveMenu(anchor, file) },
+    { label: s.archived ? "取消归档" : "归档", icon: "archive", onClick: () => setSessionFlag("/api/archive", { file, archived: !s.archived }, s.archived ? "已取消归档" : "已归档") },
     { sep: true },
+    { label: "复制会话 ID", icon: "copy", onClick: () => copySessionId("s:" + s.id) },
     { label: "导出为 Markdown", icon: "file", onClick: () => exportSession(file, "md") },
     { label: "导出为网页（可离线打开）", icon: "file", onClick: () => exportSession(file, "html") },
     { sep: true },
-    { label: s.pinned ? "取消置顶" : "置顶会话", icon: "pin", onClick: () => setSessionFlag("/api/pin", { file, pinned: !s.pinned }, s.pinned ? "已取消置顶" : "已置顶") },
-    { label: s.archived ? "取消归档" : "归档会话", icon: "archive", onClick: () => setSessionFlag("/api/archive", { file, archived: !s.archived }, s.archived ? "已取消归档" : "已归档") },
-    { label: "删除会话", icon: "trash", danger: true, onClick: () => deleteSession(file) },
-  ], { align: "left" });
+    { label: "删除", icon: "trash", danger: true, onClick: () => deleteSession(file) },
+  ], { align: "left", className: "sidebar-menu" });
 }
 
 async function setSessionFlag(endpoint, body, msg) {
@@ -4522,7 +4549,7 @@ function renameSession(session) {
   const key = current ? state.key : "s:" + session.id;
   const initial = current ? (state.sessionName || sessionTitle()) : (session.name || session.title || "");
   const modal = openModal({
-    title: "重命名", body: `<input class="field" id="renameInput" value="${escapeHtml(initial)}">`,
+    title: "修改会话名", body: `<input class="field" id="renameInput" value="${escapeHtml(initial)}">`,
     actions: [{ label: "取消" }, { label: "保存", kind: "primary", onClick: (c) => saveName(c.querySelector("#renameInput").value.trim(), key, current) }],
   });
   const input = modal.card.querySelector("#renameInput");
@@ -4678,7 +4705,7 @@ function openArchiveModal() {
       modal.close();
       try {
         await openSession(open.getAttribute("data-archive-open"));
-        if (window.innerWidth <= 900) closeMobileSidebar();
+        if (useSidebarDrawer()) closeMobileSidebar();
       } catch (e) { toast("打开会话失败：" + e.message, "error"); }
       return;
     }
@@ -4802,7 +4829,7 @@ function createSettingsMenu() {
     return button;
   }
   const archive = action("已归档", "archive", openArchiveModal);
-  const team = action("团队管理", "folder", openGuestWorkspacesModal);
+  const team = action("团队管理", "globe", openGuestWorkspacesModal);
   const theme = appearancePicker("themeOptions", "外观", THEMES, applyTheme);
   const skin = appearancePicker("skinOptions", "皮肤", SKINS, applySkin);
   theme.select(themePreference(document.documentElement.dataset.mode));
@@ -4810,10 +4837,9 @@ function createSettingsMenu() {
   const versionSeparator = document.createElement("div");
   versionSeparator.className = "menu-sep";
   const version = document.createElement("span");
-  const copyVersion = action("Pi", null, async () => {
+  const copyVersion = action("Pi", null, () => {
     el.sidebarTools.focus({ preventScroll: true });
-    try { await copyText(version.textContent); toast("版本号已复制"); }
-    catch { toast("复制失败，版本号为 " + version.textContent, "error"); }
+    return copyPiVersion();
   });
   copyVersion.title = "复制版本号";
   copyVersion.classList.add("tool-version");
@@ -4861,7 +4887,10 @@ function openSettingsMenu(focus = false) {
   if (focus) entries.find((entry) => !entry.hidden)?.focus();
 }
 
-const sidebarVisible = () => window.innerWidth <= 900 ? el.app.classList.contains("sidebar-open") : !el.app.classList.contains("sidebar-hidden");
+// 和 styles.css 的抽屉条件保持一致，Mac 最窄的 760px 窗口仍用桌面布局。
+const useSidebarDrawer = () => window.innerWidth <= 720 ||
+  (window.innerWidth <= 900 && !window.matchMedia("(pointer: fine)").matches);
+const sidebarVisible = () => useSidebarDrawer() ? el.app.classList.contains("sidebar-open") : !el.app.classList.contains("sidebar-hidden");
 const prefersReducedSidebarMotion = () => Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 let sidebarToggleTimer = 0, cancelSidebarSettle = null;
 
@@ -4883,12 +4912,12 @@ function beginSidebarToggle() {
   sidebarToggleTimer = setTimeout(finishSidebarToggle, 240);
 }
 function syncNavToggle() {
-  const open = sidebarVisible(), label = open ? "收起侧栏" : "展开侧栏";
+  const open = sidebarVisible(), label = open ? "收起左侧栏" : "展开左侧栏";
   el.menuBtn.title = label; el.menuBtn.setAttribute("aria-label", label);
   el.menuBtn.setAttribute("aria-expanded", String(open));
-  // 网页始终复用同一组按钮。Mac 客户端自行摆放按钮，给窗口控制键留出空间。
+  // Mac 壳接管前先把按钮放到窗口控制键右侧，避免页面载入时跳动。
   const controls = el.menuBtn.parentElement;
-  const target = open ? el.brand.parentElement : el.title.closest(".topbar");
+  const target = open ? (isMacShell ? el.sidebar : el.brand.parentElement) : el.title.closest(".topbar");
   const focused = document.activeElement;
   const move = controls && target && controls.parentElement !== target && !window.__easyPiShellLayout;
   if (move) {
@@ -4903,7 +4932,7 @@ function closeMobileSidebar() { el.app.classList.remove("sidebar-open"); beginSi
 
 function toggleSidebar() {
   if (state.menuAnchor === el.sidebarTools) closeMenu();
-  if (window.innerWidth <= 900) {
+  if (useSidebarDrawer()) {
     if (!el.app.classList.contains("sidebar-open") && document.activeElement === el.input) el.input.blur();
     el.app.classList.toggle("sidebar-open");
   } else {
@@ -4914,14 +4943,13 @@ function toggleSidebar() {
 }
 
 function initSidebarResizer() {
+  const setWidth = (value) => el.app.style.setProperty("--sidebar-preferred", Math.round(clamp(value, 220, 480)) + "px");
   const saved = Number(store.get("piwebui.sidebarWidth", "0"));
-  if (saved >= 220 && saved <= 520 && window.innerWidth > 900) {
-    el.app.style.setProperty("--sidebar-w", Math.round(Math.min(saved, Math.round(window.innerWidth * 0.45))) + "px");
-  }
+  if (saved >= 220 && saved <= 520) setWidth(saved);
   let dragging = false, startX = 0, startW = 0;
   const onMove = (e) => {
     if (!dragging) return;
-    el.app.style.setProperty("--sidebar-w", Math.round(clamp(startW + e.clientX - startX, 220, Math.max(260, Math.min(520, Math.round(window.innerWidth * 0.45))))) + "px");
+    setWidth(startW + e.clientX - startX);
   };
   const stop = () => {
     if (!dragging) return;
@@ -4930,11 +4958,11 @@ function initSidebarResizer() {
     window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", stop); renderRail();
   };
   el.resizer.addEventListener("pointerdown", (e) => {
-    if (window.innerWidth <= 900) return;
+    if (useSidebarDrawer()) return;
     e.preventDefault(); dragging = true; startX = e.clientX; startW = el.sidebar.getBoundingClientRect().width;
     document.body.classList.add("resizing"); window.addEventListener("pointermove", onMove); window.addEventListener("pointerup", stop);
   });
-  el.resizer.addEventListener("dblclick", () => { el.app.style.setProperty("--sidebar-w", "248px"); store.set("piwebui.sidebarWidth", "248"); renderRail(); });
+  el.resizer.addEventListener("dblclick", () => { el.app.style.removeProperty("--sidebar-preferred"); store.set("piwebui.sidebarWidth", "0"); renderRail(); });
 }
 
 function applyTemplates(data) {
@@ -5355,25 +5383,28 @@ function bindEvents() {
         (state.workspaceLocked && key === "piwebui.defaultFolder:" + state.workspace)) renderSessions();
   });
   const startNewChat = () => {
-    if (window.innerWidth <= 900 && document.activeElement === el.input) el.input.blur();
-    if (window.innerWidth <= 900 && el.app.classList.contains("sidebar-open")) closeMobileSidebar();
+    if (useSidebarDrawer() && document.activeElement === el.input) el.input.blur();
+    if (useSidebarDrawer() && el.app.classList.contains("sidebar-open")) closeMobileSidebar();
     newSession().catch((e) => toast("新建失败：" + e.message, "error"));
   };
   el.newChat.addEventListener("click", startNewChat);
+  el.newFolder.addEventListener("click", () => editSessionGroup());
+  el.piVersionBadge.addEventListener("click", copyPiVersion);
   el.mobileNewChatBtn?.addEventListener("click", startNewChat);
   el.regenerateTitleBtn.addEventListener("click", regenerateTitle);
   el.brand.addEventListener("click", (e) => { e.preventDefault(); startNewChat(); });
 
   bindSessionDrag();
   el.sessionList.addEventListener("click", async (e) => {
-    const create = e.target.closest("[data-project-new]");
+    const create = e.target.closest("[data-project-new], [data-group-new]");
     if (create) {
       const workspace = create.getAttribute("data-project-new");
-      state.collapsedGroups.delete(workspace);
+      const groupId = create.getAttribute("data-group-new");
+      state.collapsedGroups.delete(groupId || workspace);
       saveGroupView();
       try {
-        await newSession({ workspace });
-        if (window.innerWidth <= 900) closeMobileSidebar();
+        await newSession({ workspace, groupId });
+        if (useSidebarDrawer()) closeMobileSidebar();
       } catch (err) { toast("新建失败：" + err.message, "error"); }
       return;
     }
@@ -5384,7 +5415,6 @@ function bindEvents() {
       loadMore.disabled = true; state.sessionsLimit = Math.min(1000, state.sessionsLimit + 80);
       return void refreshSessions().finally(() => { if (document.body.contains(loadMore)) loadMore.disabled = false; });
     }
-    if (e.target.closest("[data-create-group]")) return editSessionGroup();
     const groupMenu = e.target.closest("[data-group-menu]");
     if (groupMenu) return openGroupMenu(groupMenu, groupMenu.getAttribute("data-group-menu"));
     const more = e.target.closest("[data-group-more]");
@@ -5429,7 +5459,7 @@ function bindEvents() {
       if (!opened) return;
       const hit = (state.search?.results || []).find((i) => i.file === file);
       if (hit) locateSearchHit(hit);
-      if (window.innerWidth <= 900) closeMobileSidebar();
+      if (useSidebarDrawer()) closeMobileSidebar();
     }).catch((err) => toast("打开会话失败：" + err.message, "error"));
   });
 
@@ -5615,7 +5645,7 @@ function bindEvents() {
   document.addEventListener("keydown", (e) => {
     if (!el.modalLayer.hidden) { if (e.key === "Escape") el.modalLayer.querySelector("[data-close]")?.click(); return; }
     const meta = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
-    if (meta && k === "n") {
+    if (meta && (k === "n" || k === "k") && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       if (!el.searchPanel.hidden) setSessionSearchOpen(false);
       return void newSession().catch(() => {});
@@ -5652,7 +5682,7 @@ function bindEvents() {
       const vv = window.visualViewport, curW = Math.round(window.innerWidth || 0);
       if (Math.abs(curW - baseW) > 40) { baseW = curW; baseH = Math.max(window.innerHeight || 0, vv?.height || 0, portraitFloor(curW)); }
       const zoomed = Boolean(vv && Number.isFinite(vv.scale) && vv.scale > 1.05);
-      if (curW <= 900 && vv && Number.isFinite(vv.height) && vv.height > 0 && !zoomed) {
+      if (useSidebarDrawer() && vv && Number.isFinite(vv.height) && vv.height > 0 && !zoomed) {
         const vh = Math.round(vv.height), vt = Math.max(0, Math.round(vv.offsetTop || 0)), ae = document.activeElement, tag = ae?.tagName;
         const focused = ae === el.input || ae === el.search || Boolean(el.modalLayer && !el.modalLayer.hidden && (tag === "INPUT" || tag === "TEXTAREA"));
         const fl = portraitFloor(curW);
@@ -5663,7 +5693,7 @@ function bindEvents() {
         if (!kbOpen && (vt > 0 || window.scrollY > 0) && typeof window.scrollTo === "function") window.scrollTo(0, 0);
       } else { root.style.removeProperty("--vvh"); root.style.removeProperty("--vv-top"); root.classList?.remove("kb-open"); }
       autosize();
-      if (window.innerWidth <= 900 && document.activeElement === el.input && scrollNearBottom()) scrollBottom(true);
+      if (useSidebarDrawer() && document.activeElement === el.input && scrollNearBottom()) scrollBottom(true);
     };
     window.visualViewport.addEventListener("resize", syncVV);
     window.visualViewport.addEventListener("scroll", syncVV);
@@ -5766,7 +5796,7 @@ function bindSidebarSwipe() {
   };
 
   el.app.addEventListener("touchstart", (e) => {
-    if (window.innerWidth > 900 || e.touches?.length !== 1 || !el.modalLayer?.hidden || !el.menuLayer?.hidden) return;
+    if (!useSidebarDrawer() || e.touches?.length !== 1 || !el.modalLayer?.hidden || !el.menuLayer?.hidden) return;
     const t = e.touches[0];
     drawerW = Math.max(200, Math.round(el.sidebar.getBoundingClientRect().width || 300));
     wasOpen = el.app.classList.contains("sidebar-open");
@@ -5787,7 +5817,7 @@ function bindSidebarSwipe() {
 
   el.app.addEventListener("touchmove", (e) => {
     if (!tracking) return;
-    if (window.innerWidth > 900) { tracking = false; dragging = false; caughtMidFlight = false; stopSettle(false); return; }
+    if (!useSidebarDrawer()) { tracking = false; dragging = false; caughtMidFlight = false; stopSettle(false); return; }
     if (e.touches?.length !== 1) return dragging ? finishDrag(true) : abortTracking();
     const t = e.touches[0], dx = t.clientX - startX, dy = t.clientY - startY;
     recSample(t.clientX, now());
@@ -5829,8 +5859,8 @@ function syncSessionPad() {
   scroller.style.setProperty("--session-pad", "0px", "important");
   scroller.style.setProperty("--session-pad-neg", "0px", "important");
   // 搜索时「新对话」已隐藏，改用可见的搜索框对齐右边缘。
-  const anchor = el.newChat.hidden ? el.searchPanel : el.newChat;
-  const item = scroller.querySelector(".session-item");
+  const anchor = el.sidebarActions.hidden ? el.searchPanel : el.sidebarActions;
+  const item = scroller.querySelector(".session-item, .session-group-head");
   if (!item || anchor.hidden) return;
   const a = item.getBoundingClientRect(), b = anchor.getBoundingClientRect();
   if (!a.width || !b.width || !Number.isFinite(a.right) || !Number.isFinite(b.right)) return;
@@ -5906,10 +5936,27 @@ async function loadAppAfterAuth() {
   }
 }
 
+// 已安装的旧壳在页面加载完成后按「新对话」左沿定位窗口控制键。读到该测量值时，
+// 用品牌行左沿校正一次，让旧壳也能直接使用新版侧栏。
+function alignMacWindowControls() {
+  const root = document.documentElement;
+  const observer = new MutationObserver(() => {
+    const inset = root.style.getPropertyValue("--easy-pi-shell-left");
+    if (!inset) return;
+    observer.disconnect();
+    const contentLeft = el.brand.getBoundingClientRect().left - el.sidebar.getBoundingClientRect().left;
+    if (contentLeft > 0 && contentLeft !== parseFloat(inset)) {
+      window.webkit.messageHandlers.shellLayout.postMessage({ contentLeft });
+    }
+  });
+  observer.observe(root, { attributes: true, attributeFilter: ["style"] });
+}
+
 async function boot() {
+  if (isMacShell) alignMacWindowControls();
   bindEvents(); registerServiceWorker(); initSidebarResizer();
   const theme = store.get("piwebui.theme", "system");
-  if (store.get("piwebui.sidebar") === "hidden" && window.innerWidth > 900) el.app.classList.add("sidebar-hidden");
+  if (store.get("piwebui.sidebar") === "hidden" && !useSidebarDrawer()) el.app.classList.add("sidebar-hidden");
   applyTheme(theme === "light" || theme === "system" ? theme : "dark");
   applySkin(store.get("piwebui.skin") || DEFAULT_SKIN_ID);
   systemTheme.addEventListener("change", () => { if (document.documentElement.dataset.mode === "system") applyTheme("system"); });
