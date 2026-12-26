@@ -1,11 +1,11 @@
 import { createServer } from "node:http";
-import { createReadStream, realpathSync, statSync, unlinkSync } from "node:fs";
+import { createReadStream, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { basename, dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { buildEnv } from "./lib/pi-bridge.js";
-import { isSessionFile, listSessionPage, sessionsDir, sessionRoot } from "./lib/sessions.js";
+import { isSessionFile, listSessionPage, listWorkspaceSidebar, sessionsDir, sessionRoot } from "./lib/sessions.js";
 import { readSessionGroups, updateSessionGroups } from "./lib/session-groups.js";
 import { exportSessionFile, searchWorkspaceSessions } from "./lib/history.js";
 import { reservedTreeCommand, samePath } from "./lib/tree-nav.js";
@@ -68,7 +68,7 @@ const guestAccessManager = !WORKSPACE_LOCKED && GUEST_ACCESS_FILE
   : null;
 const log = (...args) => console.log("[easy-pi-webui]", ...args);
 
-let workspace = null;
+let startupWorkspace = null;
 let startupError = "";
 {
   const settings = readSettings();
@@ -76,13 +76,13 @@ let startupError = "";
   const override = flags.workspace || process.env.PI_WORKSPACE || "";
   if (override) {
     const checked = resolveWorkspace(override);
-    if (checked.path) workspace = checked.path;
+    if (checked.path) startupWorkspace = checked.path;
     else startupError = (flags.workspace ? "--workspace" : "PI_WORKSPACE") + " 指定的工作目录无效：" + checked.error;
   } else if (settings.error) {
     startupError = "本机配置读取失败：" + settings.error + "；请在页面重新选择工作目录";
   } else if (settings.data?.workspace) {
     const checked = resolveWorkspace(settings.data.workspace);
-    if (checked.path) workspace = checked.path;
+    if (checked.path) startupWorkspace = checked.path;
     else startupError = "保存的工作目录已失效：" + checked.error + "；请在页面重新选择工作目录";
   }
   if (startupError) log("ERROR:", startupError);
@@ -90,8 +90,7 @@ let startupError = "";
 
 let piVersion = null;
 let piVersionInFlight = null;
-let sessionCache = { at: 0, page: null, signature: "" };
-const sessionExtras = new Set();
+const sessionCache = new Map();
 const MAX_SESSION_EXTRAS = 5;
 const SESSION_PAGE_SIZE = 80;
 const SESSION_PAGE_MAX = 1000;
@@ -107,18 +106,6 @@ function piVersionString() {
     });
   });
   return piVersionInFlight;
-}
-
-function rememberSessionExtras(files) {
-  for (const file of files || []) {
-    if (typeof file !== "string" || !file.endsWith(".jsonl")) continue;
-    try {
-      const target = resolve(file);
-      sessionExtras.delete(target);
-      sessionExtras.add(target);
-    } catch { /* ignore */ }
-  }
-  while (sessionExtras.size > MAX_SESSION_EXTRAS) sessionExtras.delete(sessionExtras.values().next().value);
 }
 
 let uploadCleanupTimer = 0;
@@ -145,55 +132,73 @@ function sessionPageLimit(raw) {
   return Number.isFinite(v) && v > 0 ? Math.min(SESSION_PAGE_MAX, Math.max(SESSION_PAGE_SIZE, Math.floor(v))) : SESSION_PAGE_SIZE;
 }
 
-function getSessions({ limit = SESSION_PAGE_SIZE, include = [] } = {}) {
-  if (!workspace) return { sessions: [], total: 0, hasMore: false, limit };
-  rememberSessionExtras(include);
-  const now = Date.now();
-  const signature = limit + "|" + [...sessionExtras].sort().join("\n");
-  if (sessionCache.page && now - sessionCache.at < 2500 && sessionCache.signature === signature) return sessionCache.page;
-  const archive = readArchive();
-  const pinned = readPinned();
-  const sessionGroups = readSessionGroups(workspace);
-  // 各组的「展开全部」也要能显示普通分页范围外的会话。
-  const page = listSessionPage(workspace, {
-    limit, include: [...sessionExtras, ...Object.keys(sessionGroups.byFile), ...Object.keys(pinned), ...Object.keys(archive)],
-  });
-  page.sessionGroups = sessionGroups;
-  page.limit = limit;
-  page.sessions = page.sessions.map((s) => ({ ...s, archived: Boolean(archive[s.file]), pinned: Boolean(pinned[s.file]) }));
-  sessionCache = { at: now, page, signature };
+function getSessions(workspace, { limit = SESSION_PAGE_SIZE, include = [], scope, expanded = [] } = {}) {
+  const all = !WORKSPACE_LOCKED && scope === "all";
+  if (!workspace && !all) return { sessions: [], total: 0, hasMore: false, limit };
+  const extras = Array.isArray(include) ? include.filter((file) => typeof file === "string").slice(0, MAX_SESSION_EXTRAS) : [];
+  const full = all && Array.isArray(expanded) ? expanded.filter((path) => typeof path === "string") : [];
+  const signature = JSON.stringify([workspace, all, limit, extras, full]);
+  const cached = sessionCache.get(signature);
+  if (cached && Date.now() - cached.at < 2500) return cached.page;
+  const archive = readArchive(), pinned = readPinned();
+  let page;
+  if (all) {
+    page = listWorkspaceSidebar(workspace, { archive, pinned, include: extras, expanded: full });
+  } else {
+    const sessionGroups = readSessionGroups(workspace);
+    page = listSessionPage(workspace, {
+      limit, include: [...extras, ...Object.keys(sessionGroups.byFile), ...Object.keys(pinned), ...Object.keys(archive)],
+    });
+    page.sessionGroups = sessionGroups;
+    page.limit = limit;
+    page.sessions = page.sessions.map((s) => ({ ...s, cwd: workspace, archived: Boolean(archive[s.file]), pinned: Boolean(pinned[s.file]) }));
+  }
+  sessionCache.set(signature, { at: Date.now(), page });
+  if (sessionCache.size > 24) sessionCache.delete(sessionCache.keys().next().value);
   return page;
 }
 
-const sessionPageFromUrl = (url) => getSessions({
-  limit: sessionPageLimit(url?.searchParams.get("limit")),
-  include: url ? url.searchParams.getAll("include") : [],
+const sessionPageFromUrl = (url, workspace) => getSessions(workspace, {
+  limit: sessionPageLimit(url.searchParams.get("limit")),
+  scope: url.searchParams.get("scope"), include: url.searchParams.getAll("include"),
 });
-const invalidateSessions = () => { sessionCache.at = 0; };
+const invalidateSessions = () => sessionCache.clear();
 
-function syncLockedWorkspace() {
-  if (!WORKSPACE_LOCKED) return [];
-  const allowed = readWorkspaceAllowlist(ALLOWED_WORKSPACES_FILE).validPaths;
-  const isAllowed = (target) => Boolean(target) && allowed.some((item) => samePath(item, target));
-  let next = workspace;
-  if (!isAllowed(next)) {
-    const saved = readSettings().data?.workspace;
-    const savedMatch = saved && allowed.find((item) => samePath(item, saved));
-    if (savedMatch) next = savedMatch;
-    else if (allowed.length > 0) next = allowed[0];
-    else {
-      next = null;
-      startupError = "管理员暂未配置可用工作目录，请联系管理员添加。";
+// 带工作区的请求不依赖其他页面的选择。旧客户端未指明目录时使用服务默认值。
+function workspaceContext(req, url, body) {
+  const team = WORKSPACE_LOCKED ? readWorkspaceAllowlist(ALLOWED_WORKSPACES_FILE) : null;
+  const allowed = team?.validPaths;
+  let fallback = team
+    ? [team.defaultWorkspace, startupWorkspace].find((path) => allowed.includes(path)) || allowed[0] || null
+    : startupWorkspace;
+  const header = req.headers["x-pi-workspace"];
+  const requested = header ? decodeURIComponent(header) : url.searchParams.get("workspace") ?? body?.workspace;
+  if (!team && fallback && (!requested || url.pathname === "/api/bootstrap") && resolveWorkspace(fallback).path !== fallback) {
+    fallback = null;
+  }
+  let workspace = fallback;
+  let workspaceError = team ? (!fallback ? "管理员暂未分配可用的团队工作区" : "")
+    : startupError || (startupWorkspace && !fallback ? "默认工作目录已不可用，请重新选择" : "");
+  if (requested) {
+    const checked = typeof requested === "string" && resolveWorkspace(requested);
+    if (checked?.path && (!team || allowed.includes(checked.path))) {
+      workspace = checked.path;
+      workspaceError = "";
+    } else if (!["/api/bootstrap", "/api/workspace/allowed", "/api/workspace", "/api/workspace/list", "/api/workspace/pick"].includes(url.pathname)) {
+      throw new FileAccessError("工作区已不可用，请重新选择", 403, "workspace_unavailable");
+    } else if (url.pathname === "/api/bootstrap") {
+      workspaceError = "上次使用的工作区已不可用，请确认当前工作区";
     }
   }
-  if (next !== workspace) {
-    workspace = next;
-    invalidateSessions();
-    sessionExtras.clear();
-    pool.clearDormant();
-    if (workspace && startupError) startupError = "";
-  }
-  return allowed;
+  return {
+    workspace, workspaceError, workspaceLocked: WORKSPACE_LOCKED, allowedWorkspaces: allowed || null,
+    teamWorkspaces: team ? team.items.filter((item) => item.valid).map(({ path, name }) => ({ path, name })) : null,
+    defaultWorkspace: fallback,
+  };
+}
+
+function teamCanAccess(cwd) {
+  return !WORKSPACE_LOCKED || readWorkspaceAllowlist(ALLOWED_WORKSPACES_FILE).validPaths.includes(cwd);
 }
 
 function json(res, status, payload, extraHeaders) {
@@ -285,6 +290,17 @@ function serveStatic(req, res) {
     stat = statSync(realFull);
   } catch { return false; }
   if (!stat.isFile()) return false;
+  // 两个端口共用网页，安装到主屏时仍能从名称区分团队入口。
+  if (WORKSPACE_LOCKED && (pathname === "/index.html" || pathname === "/manifest.webmanifest")) {
+    const source = readFileSync(realFull, "utf8");
+    const name = "Easy Pi 团队空间";
+    const body = Buffer.from(pathname === "/index.html"
+      ? source.replaceAll("Easy-Pi WebUI", name)
+      : JSON.stringify({ ...JSON.parse(source), name, short_name: "团队空间" }));
+    res.writeHead(200, { "content-type": MIME[extname(realFull)], "cache-control": "no-store", "content-length": body.length });
+    res.end(req.method === "HEAD" ? undefined : body);
+    return true;
+  }
   streamFile(req, res, realFull, {
     "content-type": MIME[extname(realFull).toLowerCase()] || "application/octet-stream",
     "cache-control": "no-store",
@@ -338,13 +354,27 @@ function rejectUnsafePost(req, res, pathname) {
 }
 
 const pool = createBridgePool({
-  getWorkspace: () => workspace, getSessions, invalidateSessions, log,
-  canNotify: (cwd) => !WORKSPACE_LOCKED || readWorkspaceAllowlist(ALLOWED_WORKSPACES_FILE).validPaths.some((path) => samePath(path, cwd)),
+  getWorkspace: () => startupWorkspace, getSessions, invalidateSessions, log,
+  validateSessionFile: isSessionFile,
+  canNotify: teamCanAccess,
+  onSessionSaved(bridge) {
+    try {
+      if (!bridge.sessionFile || !statSync(bridge.sessionFile, { throwIfNoEntry: false })?.isFile()) return;
+      const id = bridge.newGroupId;
+      bridge.newGroupId = null;
+      if (!teamCanAccess(bridge.cwd)) return;
+      const groups = readSessionGroups(bridge.cwd);
+      if (!groups.byFile[bridge.sessionFile] && groups.groups.some((g) => g.id === id)) {
+        updateSessionGroups(bridge.cwd, { action: "move", id, file: bridge.sessionFile });
+        invalidateSessions();
+        pool.broadcastStatus();
+      }
+    } catch { log("未能将新会话移入默认文件夹"); }
+  },
 });
-const autoTitle = createAutoTitle({ pool, getWorkspace: () => workspace, isShuttingDown: () => pool.isShuttingDown(), invalidateSessions, log });
+const autoTitle = createAutoTitle({ pool, getWorkspace: () => startupWorkspace, isShuttingDown: () => pool.isShuttingDown(), invalidateSessions, log });
 pool.setAutoNamer(autoTitle.maybeAutoName);
-const branchService = createBranchService({ pool, getWorkspace: () => workspace, invalidateSessions, log, json });
-if (WORKSPACE_LOCKED) syncLockedWorkspace();
+const branchService = createBranchService({ pool, invalidateSessions, log, json });
 
 function disconnectGuestClients() {
   for (const res of pool.statusClients) try { res.end(); } catch { /* ignore */ }
@@ -373,7 +403,7 @@ const guestRuntimeAuth = WORKSPACE_LOCKED && GUEST_ACCESS_FILE
 const isRequestAuthenticated = (req) => (guestRuntimeAuth ? guestRuntimeAuth.isAuthenticated(req) : auth.isAuthenticated(req));
 const isAuthEnabled = () => (guestRuntimeAuth ? guestRuntimeAuth.isEnabled() : auth.enabled);
 
-async function handleSessionExport(req, res, url) {
+async function handleSessionExport(req, res, url, workspace) {
   if (req.headers.origin && !isTrustedOrigin(req)) return json(res, 403, { error: "untrusted origin", code: "origin" });
   if (!workspace) return json(res, 400, { error: "请先选择工作目录" });
   const file = url.searchParams.get("file") || "";
@@ -390,7 +420,7 @@ async function handleSessionExport(req, res, url) {
   }
 }
 
-async function handleFileRequest(req, res, url) {
+async function handleFileRequest(req, res, url, workspace) {
   const mode = url.searchParams.get("mode") || "meta";
   if (!["meta", "preview", "download", "poster"].includes(mode)) return json(res, 400, { error: "unsupported mode" });
   let info;
@@ -434,7 +464,7 @@ async function handleFileRequest(req, res, url) {
   return streamFile(req, res, info.path, fileHeaders({ mode: "download", filename: name }), info.stat.size);
 }
 
-function toggleSessionFlag(res, file, on, isArchive) {
+function toggleSessionFlag(res, file, on, isArchive, workspace) {
   if (!isSessionFile(file, workspace)) return json(res, 400, { error: "invalid session file" });
   const target = resolve(file);
   const [readSelf, writeSelf, readOther, writeOther, key] = isArchive
@@ -453,6 +483,7 @@ function toggleSessionFlag(res, file, on, isArchive) {
   }
   if (!writeSelf(selfMap)) return json(res, 500, { error: "保存失败" });
   invalidateSessions();
+  pool.broadcastStatus();
   return json(res, 200, { [key]: Boolean(on) });
 }
 
@@ -461,7 +492,7 @@ async function handleApi(req, res, url) {
   if (pool.isShuttingDown()) return json(res, 503, { error: "服务正在退出" });
 
   if (req.method === "GET" && path === "/api/auth/status") {
-    if (guestRuntimeAuth) return json(res, 200, guestRuntimeAuth.status(req));
+    if (guestRuntimeAuth) return json(res, 200, { ...guestRuntimeAuth.status(req), team: true });
     return json(res, 200, { enabled: auth.enabled, authenticated: auth.isAuthenticated(req) });
   }
   if (req.method === "POST" && path === "/api/auth/login") {
@@ -491,12 +522,18 @@ async function handleApi(req, res, url) {
   if (!isRequestAuthenticated(req)) {
     const disabled = Boolean(guestRuntimeAuth?.isDisabled());
     return json(res, 401, {
-      error: disabled ? "主人尚未启用访客访问" : "请先输入访问密码",
-      code: "auth_required",
+      error: disabled ? "管理员已暂停团队访问" : "请先输入访问密码",
+      code: "auth_required", team: WORKSPACE_LOCKED,
       ...(disabled ? { disabled: true } : {}),
     });
   }
-  const allowedWorkspaces = WORKSPACE_LOCKED ? syncLockedWorkspace() : [];
+  if (req.method === "POST" && rejectUnsafePost(req, res, path)) return;
+  const body = req.method === "POST" && path !== "/api/upload" ? await readBody(req) : null;
+  const context = workspaceContext(req, url, body);
+  const { workspace, allowedWorkspaces } = context;
+  if (WORKSPACE_LOCKED && !workspace && ["/api/session-events", "/api/session-image"].includes(path)) {
+    return json(res, 403, { error: "管理员暂未分配可用的团队工作区", code: "workspace_unavailable" });
+  }
   if (!workspace && !SAFE_WITHOUT_WORKSPACE.has(path)) return json(res, 400, { error: "请先选择工作目录" });
 
   if ((req.method === "GET" || req.method === "HEAD") && path === "/api/session-image") {
@@ -516,30 +553,29 @@ async function handleApi(req, res, url) {
 
   if (req.method === "GET") {
     if (path === "/api/workspace/allowed") {
-      return json(res, 200, { locked: WORKSPACE_LOCKED, workspace, workspaces: WORKSPACE_LOCKED ? allowedWorkspaces : null });
+      return json(res, 200, { ...context, locked: WORKSPACE_LOCKED, workspaces: allowedWorkspaces });
     }
     if (path === "/api/guest-workspaces") {
-      if (!GUEST_WORKSPACES_FILE) return json(res, 404, { error: "未启用访客目录管理" });
+      if (!GUEST_WORKSPACES_FILE) return json(res, 404, { error: "未启用团队工作区管理" });
       return json(res, 200, {
         ...readWorkspaceAllowlist(GUEST_WORKSPACES_FILE),
         guestAccess: guestAccessManager ? guestAccessManager.status() : null,
       });
     }
     if (path === "/api/guest-settings") {
-      if (!guestAccessManager) return json(res, 404, { error: "未启用访客密码管理" });
+      if (!guestAccessManager) return json(res, 404, { error: "未启用团队密码管理" });
       return json(res, 200, guestAccessManager.status());
     }
     if (path === "/api/bootstrap") {
       return json(res, 200, {
-        workspace, needsWorkspace: !workspace, workspaceError: startupError || null,
-        workspaceLocked: WORKSPACE_LOCKED, allowedWorkspaces: WORKSPACE_LOCKED ? allowedWorkspaces : null,
+        ...context, needsWorkspace: !workspace,
         guestWorkspacesEnabled: Boolean(GUEST_WORKSPACES_FILE),
         guestAccessEnabled: Boolean(guestAccessManager),
         sessionsDir: workspace ? sessionsDir(workspace) : null, sessionRoot: sessionRoot(),
         accessRoots: WORKSPACE_LOCKED ? null : accessRoots,
         platform: process.platform, canNativePick: !WORKSPACE_LOCKED && accessRoots === null && process.platform === "darwin",
         authEnabled: isAuthEnabled(), piVersion: workspace ? await piVersionString() : null,
-        ...sessionPageFromUrl(url),
+        ...sessionPageFromUrl(url, workspace),
       });
     }
     if (path === "/api/workspace/list") {
@@ -548,39 +584,37 @@ async function handleApi(req, res, url) {
       const listed = listDirectories(url.searchParams.get("path") || "", { fallbackDir: workspace || "", includeHidden: h === "1" || h === "true" });
       return json(res, listed.error ? listed.status || 400 : 200, listed.error ? { error: listed.error } : listed);
     }
-    if (path === "/api/sessions") return json(res, 200, sessionPageFromUrl(url));
-    if (path === "/api/session/export") return handleSessionExport(req, res, url);
+    if (path === "/api/sessions") return json(res, 200, sessionPageFromUrl(url, workspace));
+    if (path === "/api/session/export") return handleSessionExport(req, res, url, workspace);
     if (path === "/api/templates") return json(res, 200, listTemplates(workspace));
     if (path === "/api/session-events") {
-      return openSSE(req, res, pool.statusClients, ["event: status\ndata: " + JSON.stringify({ statuses: pool.statusSnapshot() }) + "\n\n"], () => isRequestAuthenticated(req));
+      res.workspace = WORKSPACE_LOCKED ? workspace : null;
+      return openSSE(req, res, pool.statusClients, ["event: status\ndata: " + JSON.stringify({ statuses: pool.statusSnapshot(res.workspace) }) + "\n\n"],
+        () => isRequestAuthenticated(req) && teamCanAccess(workspace));
     }
     if (path === "/api/events") {
       const file = url.searchParams.get("file") || "";
-      const bridge = await pool.ensureBridge(url.searchParams.get("key") || "", { file });
+      const bridge = await pool.ensureBridge(url.searchParams.get("key") || "", { file, workspace });
       const since = Number(url.searchParams.get("since") || req.headers["last-event-id"] || 0);
       const replay = bridge.eventsSince(since);
       const missed = replay === null;
       const chunks = replay?.map(piEvent) || [];
       chunks.push("event: hello\ndata: " + JSON.stringify({ seq: bridge.seq, missed }) + "\n\n");
-      return openSSE(req, res, bridge.clients, chunks, () => isRequestAuthenticated(req));
+      return openSSE(req, res, bridge.clients, chunks, () => isRequestAuthenticated(req) && teamCanAccess(workspace));
     }
-    if (path === "/api/file") return handleFileRequest(req, res, url);
+    if (path === "/api/file") return handleFileRequest(req, res, url, workspace);
     return json(res, 404, { error: "not found" });
   }
-  if (req.method === "HEAD" && path === "/api/file") return handleFileRequest(req, res, url);
+  if (req.method === "HEAD" && path === "/api/file") return handleFileRequest(req, res, url, workspace);
   if (req.method !== "POST") return json(res, 404, { error: "not found" });
-  if (rejectUnsafePost(req, res, path)) return;
-
   if (path === "/api/upload") {
     try {
       return json(res, 200, saveUpload(parseFilenameHeader(req.headers["x-filename"]), await readRawBody(req)));
     } catch (error) { return sendFileError(res, error); }
   }
 
-  const body = await readBody(req);
-
   if (path === "/api/sessions") {
-    const page = getSessions({ limit: sessionPageLimit(body?.limit), include: Array.isArray(body?.include) ? body.include : [] });
+    const page = getSessions(workspace, { limit: sessionPageLimit(body?.limit), include: body?.include, scope: body?.scope, expanded: body?.expanded });
     return json(res, 200, { workspace, ...page });
   }
   if (path === "/api/uploads/cleanup") {
@@ -594,70 +628,81 @@ async function handleApi(req, res, url) {
     catch (e) { return json(res, e.status || 400, { error: e.message || "模板操作失败", code: e.code || "template_failed" }); }
   }
   if (path === "/api/sessions/search") {
-    try { return json(res, 200, await searchWorkspaceSessions(workspace, body?.q, { archive: readArchive(), pinned: readPinned() })); }
+    try { return json(res, 200, await searchWorkspaceSessions(workspace, body?.q, { archive: readArchive(), pinned: readPinned(), allWorkspaces: !WORKSPACE_LOCKED && body?.scope === "all" })); }
     catch (e) { return sendFileError(res, e); }
   }
-  if (path === "/api/session/branch") return branchService.handleSessionBranch(res, body);
+  if (path === "/api/session/branch") return branchService.handleSessionBranch(res, body, workspace);
 
   if (path === "/api/session/seen") {
     const item = pool.sessionRuntime.get(String(body.key || "").replace(/^s:/, ""));
-    if (item) { item.seenAt = Date.now(); item.errored = false; pool.broadcastStatus(); }
+    if (item && item.workspace === workspace) { item.seenAt = Date.now(); item.errored = false; pool.broadcastStatus(); }
     return json(res, 200, { ok: true });
   }
   if (path === "/api/guest-settings") {
-    if (!guestAccessManager) return json(res, 404, { error: "未启用访客密码管理" });
+    if (!guestAccessManager) return json(res, 404, { error: "未启用团队密码管理" });
     try {
       return json(res, 200, await guestAccessManager.settings(body));
     } catch (err) {
       const status = Number.isInteger(err?.statusCode) ? err.statusCode : 500;
-      return json(res, status, { error: err?.message || "更新访客密码失败", ...(err?.code ? { code: err.code } : {}) });
+      return json(res, status, { error: err?.message || "更新团队密码失败", ...(err?.code ? { code: err.code } : {}) });
     }
   }
   if (path === "/api/guest-workspaces") {
-    if (!GUEST_WORKSPACES_FILE) return json(res, 404, { error: "未启用访客目录管理" });
+    if (!GUEST_WORKSPACES_FILE) return json(res, 404, { error: "未启用团队工作区管理" });
     const guestAccess = guestAccessManager ? guestAccessManager.status() : null;
-    const action = String(body?.action || "");
+    const current = readWorkspaceAllowlist(GUEST_WORKSPACES_FILE);
+    if (current.error) return json(res, 500, { error: current.error });
+    const { action } = body || {};
+    const { items } = current;
+    let { defaultWorkspace } = current;
+    const target = items.find((item) => item.path === body?.path);
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    if (action === "rename" || (action === "add" && name)) {
+      if (!name || name.length > 80 || /[\r\n]/.test(name)) return json(res, 400, { error: "请输入 1 到 80 个字的工作区名称" });
+      if (items.some((item) => item !== target && item.name === name)) return json(res, 409, { error: "这个工作区名称已被使用" });
+    }
+    let added;
     if (action === "add") {
       const checked = resolveWorkspace(body?.path);
       if (!checked.path) return json(res, checked.status || 400, { error: checked.error || "目录无法访问" });
-      const current = readWorkspaceAllowlist(GUEST_WORKSPACES_FILE);
-      const paths = current.items.map((item) => item.path);
-      if (paths.some((p) => p === checked.path || samePath(p, checked.path))) {
-        return json(res, 200, { ...readWorkspaceAllowlist(GUEST_WORKSPACES_FILE), guestAccess, alreadyExists: true });
+      if (items.some((item) => samePath(item.path, checked.path))) {
+        return json(res, 200, { ...current, guestAccess, alreadyExists: true });
       }
-      paths.push(checked.path);
-      const saved = writeWorkspaceAllowlist(GUEST_WORKSPACES_FILE, paths);
-      if (!saved.ok) return json(res, 500, { error: saved.error || "保存访客目录失败" });
-      return json(res, 200, { ...readWorkspaceAllowlist(GUEST_WORKSPACES_FILE), guestAccess, added: checked.path });
+      added = checked.path;
+      items.push({ path: added, name: name || basename(added) || added, valid: true });
+    } else if (!target) {
+      return json(res, 409, { error: "工作区已移除，请重新打开团队管理" });
+    } else if (action === "remove") {
+      items.splice(items.indexOf(target), 1);
+      if (defaultWorkspace === target.path) defaultWorkspace = "";
+    } else if (action === "rename") {
+      target.name = name;
+    } else if (action === "default" && target.valid) {
+      defaultWorkspace = target.path;
+    } else {
+      return json(res, 400, { error: "不支持的操作或目录不可用" });
     }
-    if (action === "remove") {
-      const target = String(body?.path || "").trim();
-      const current = readWorkspaceAllowlist(GUEST_WORKSPACES_FILE);
-      const paths = current.items.map((item) => item.path).filter((p) => p !== target && !(target && samePath(p, target)));
-      const saved = writeWorkspaceAllowlist(GUEST_WORKSPACES_FILE, paths);
-      if (!saved.ok) return json(res, 500, { error: saved.error || "保存访客目录失败" });
-      return json(res, 200, { ...readWorkspaceAllowlist(GUEST_WORKSPACES_FILE), guestAccess });
-    }
-    return json(res, 400, { error: "不支持的操作" });
+    defaultWorkspace ||= items.find((item) => item.valid)?.path || "";
+    const saved = writeWorkspaceAllowlist(GUEST_WORKSPACES_FILE, items, defaultWorkspace);
+    if (!saved.ok) return json(res, 500, { error: saved.error || "保存团队工作区失败" });
+    return json(res, 200, { ...readWorkspaceAllowlist(GUEST_WORKSPACES_FILE), guestAccess, added });
   }
   if (path === "/api/workspace") {
     const checked = resolveWorkspace(body.path);
     if (!checked.path) return json(res, checked.status || 400, { error: checked.error });
-    if (WORKSPACE_LOCKED && !allowedWorkspaces.some((item) => samePath(item, checked.path))) {
-      return json(res, 403, { error: "该目录不在允许的工作目录列表中", code: "workspace_not_allowed" });
+    if (WORKSPACE_LOCKED && !allowedWorkspaces.includes(checked.path)) {
+      return json(res, 403, { error: "该目录不在团队工作区列表中", code: "workspace_not_allowed" });
     }
-    const save = saveWorkspaceSetting(checked.path);
-    workspace = checked.path;
-    startupError = "";
-    invalidateSessions();
-    sessionExtras.clear();
-    pool.clearDormant();
-    log("workspace switched", workspace, save.ok ? "(saved)" : "(not saved)");
-    if (!save.ok) log("ERROR: 工作区设置保存失败：", save.error);
+    // 团队成员选择只属于当前标签页，不能覆盖管理员设置的默认工作区。
+    const save = WORKSPACE_LOCKED ? { ok: true } : saveWorkspaceSetting(checked.path);
+    if (!WORKSPACE_LOCKED && !req.headers["x-pi-workspace"] && !url.searchParams.has("workspace") && !body.workspace) {
+      startupWorkspace = checked.path;
+      startupError = "";
+    }
     return json(res, 200, {
-      workspace, needsWorkspace: false, saved: save.ok, saveError: save.ok ? null : save.error,
-      workspaceLocked: WORKSPACE_LOCKED, allowedWorkspaces: WORKSPACE_LOCKED ? allowedWorkspaces : null,
-      sessionsDir: sessionsDir(workspace), ...sessionPageFromUrl(url), piVersion: await piVersionString(),
+      ...context, workspace: checked.path, needsWorkspace: false, workspaceError: "",
+      saved: save.ok, saveError: save.error || null,
+      sessionsDir: sessionsDir(checked.path), ...sessionPageFromUrl(url, checked.path), piVersion: await piVersionString(),
     });
   }
   if (path === "/api/workspace/pick") {
@@ -678,8 +723,8 @@ async function handleApi(req, res, url) {
       return json(res, 500, { error: "无法打开系统选择框：" + t.trim() });
     }
   }
-  if (path === "/api/archive") return toggleSessionFlag(res, body.file, body.archived, true);
-  if (path === "/api/pin") return toggleSessionFlag(res, body.file, body.pinned, false);
+  if (path === "/api/archive") return toggleSessionFlag(res, body.file, body.archived, true, workspace);
+  if (path === "/api/pin") return toggleSessionFlag(res, body.file, body.pinned, false, workspace);
   if (path === "/api/session-groups") {
     if (body?.workspace !== workspace) return json(res, 409, { error: "工作区已切换，请刷新页面后再操作" });
     try {
@@ -687,7 +732,7 @@ async function handleApi(req, res, url) {
       invalidateSessions();
       pool.broadcastStatus();
       return json(res, 200, result);
-    } catch (e) { return json(res, e.status || 500, { error: e.status ? e.message : "分组保存失败" }); }
+    } catch (e) { return json(res, e.status || 500, { error: e.status ? e.message : "文件夹保存失败" }); }
   }
 
   if (path === "/api/session/delete") {
@@ -704,38 +749,44 @@ async function handleApi(req, res, url) {
     if (doomed.length) { pool.broadcastStatus(); await new Promise((r) => setTimeout(r, 300)); }
     try { unlinkSync(target); } catch (e) { if (e.code !== "ENOENT") return json(res, 500, { error: "删除失败：" + e.message }); }
     try { updateSessionGroups(targetWorkspace, { action: "move", id: null, file: target }); }
-    catch { log("清理已删除会话的分组记录失败"); }
+    catch { log("清理已删除会话的文件夹记录失败"); }
     invalidateSessions();
     log("deleted session", target);
     scheduleUploadCleanup("session delete");
     return json(res, 200, { deleted: true });
   }
-  if (path === "/api/session/new") return json(res, 200, await pool.snapshot(await pool.openBridge(null)));
+  if (path === "/api/session/new") {
+    const bridge = await pool.openBridge(null, workspace);
+    if (WORKSPACE_LOCKED && body?.groupId && readSessionGroups(workspace).groups.some((g) => g.id === body.groupId)) {
+      bridge.newGroupId = body.groupId;
+    }
+    return json(res, 200, await pool.snapshot(bridge));
+  }
   if (path === "/api/session/open") {
     if (!isSessionFile(body.file, workspace)) return json(res, 400, { error: "invalid session file" });
     const file = resolve(body.file);
     if (body.lazy === true) {
-      const existing = pool.findLiveByFile(file);
+      const existing = pool.findLiveByFile(file, workspace);
       if (existing) { pool.forgetDormantFile(file); return json(res, 200, { ...(await pool.snapshot(existing)), dormant: false }); }
-      const dormant = buildDormantSnapshot({ file, workspace, catalog: pool.catalogSnapshot() });
-      pool.rememberDormant(dormant.key, file);
-      return json(res, 200, { ...dormant, ...getSessions() });
+      const dormant = buildDormantSnapshot({ file, workspace, catalog: pool.catalogSnapshot(workspace) });
+      pool.rememberDormant(dormant.key, file, workspace);
+      return json(res, 200, { ...dormant, ...getSessions(workspace) });
     }
-    const bridge = await pool.openBridge(file);
+    const bridge = await pool.openBridge(file, workspace);
     pool.forgetDormantFile(file);
     return json(res, 200, { ...(await pool.snapshot(bridge)), dormant: false });
   }
   if (path === "/api/session/snapshot") {
-    const bridge = await pool.ensureBridge(body.key, { file: body.file });
+    const bridge = await pool.ensureBridge(body.key, { file: body.file, workspace });
     return json(res, 200, await pool.snapshot(bridge, { modelOnly: body.modelOnly === true }));
   }
   if (path === "/api/fork-messages") {
-    const bridge = await pool.ensureBridge(body.key, { file: body.file });
+    const bridge = await pool.ensureBridge(body.key, { file: body.file, workspace });
     const r = await pool.command(bridge, { type: "get_fork_messages" });
     return json(res, 200, await pool.forkAndBranch(bridge, r.data?.messages || []));
   }
   if (path === "/api/chat") {
-    const bridge = await pool.ensureBridge(body.key, { file: body.file });
+    const bridge = await pool.ensureBridge(body.key, { file: body.file, workspace });
     const message = String(body.message || "");
     if (!message.trim() && !(body.images || []).length) return json(res, 400, { error: "empty message" });
     if (reservedTreeCommand(message)) {
@@ -751,7 +802,7 @@ async function handleApi(req, res, url) {
     return json(res, 200, { disposition: started.data?.disposition || "started" });
   }
   if (path === "/api/command") {
-    const bridge = await pool.ensureBridge(body.key, { file: body.file });
+    const bridge = await pool.ensureBridge(body.key, { file: body.file, workspace });
     const name = String(body.command?.type || body.type || "");
     const allowed = COMMAND_FIELDS[name];
     if (!allowed) return json(res, 400, { error: "command not allowed: " + name });
@@ -773,7 +824,7 @@ async function handleApi(req, res, url) {
     return json(res, 200, { success: response.success, data: response.data || null, error: response.error || null });
   }
   if (path === "/api/abort") {
-    const bridge = await pool.ensureBridge(body.key, { file: body.file });
+    const bridge = await pool.ensureBridge(body.key, { file: body.file, workspace });
     const r = await bridge.send({ type: "abort" }, 180000);
     if (!r.success) return json(res, 400, { error: r.error || "abort failed" });
     bridge.streaming = false;
@@ -782,27 +833,27 @@ async function handleApi(req, res, url) {
     return json(res, 200, { success: true, error: null });
   }
   if (path === "/api/ui") {
-    const bridge = pool.bridgeFor(body.key);
+    const bridge = pool.bridgeFor(body.key, workspace);
     const id = String(body.id || "");
     bridge.pendingUi.delete(id);
     const r = await bridge.respondUi(id, body.payload || {});
     return json(res, 200, { success: r.success });
   }
   if (path === "/api/session/regenerate-title") {
-    const bridge = await pool.ensureBridge(body.key);
+    const bridge = await pool.ensureBridge(body.key, { workspace });
     if (bridge.key !== body.key) return json(res, 409, { error: "会话已切换，请重新打开后再试" });
     const name = await autoTitle.regenerateTitle(bridge);
     return json(res, 200, { name });
   }
   if (path === "/api/rename") {
-    const bridge = await pool.ensureBridge(body.key, { file: body.file });
+    const bridge = await pool.ensureBridge(body.key, { file: body.file, workspace });
     const r = await bridge.send({ type: "set_session_name", name: String(body.name || "").slice(0, 120) });
     invalidateSessions();
     if (!r.success) return json(res, 400, { error: r.error || "rename failed" });
     return json(res, 200, { success: true });
   }
   if (path === "/api/stats") {
-    const bridge = await pool.ensureBridge(body.key, { file: body.file });
+    const bridge = await pool.ensureBridge(body.key, { file: body.file, workspace });
     return json(res, 200, (await pool.command(bridge, { type: "get_session_stats" })).data || {});
   }
   return json(res, 404, { error: "not found" });
@@ -815,16 +866,17 @@ const server = createServer(async (req, res) => {
     if (serveStatic(req, res)) return;
     res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("Not found");
   } catch (error) {
-    if (!res.headersSent) json(res, 400, { error: String(error.message || error) });
+    if (!res.headersSent && error instanceof FileAccessError) sendFileError(res, error);
+    else if (!res.headersSent) json(res, 400, { error: String(error.message || error) });
     else res.end();
   }
 });
 
 server.listen(PORT, HOST, () => {
   log("listening on http://" + HOST + ":" + PORT);
-  log("workspace", workspace || "(未选择，等待页面选择)");
+  log("workspace", startupWorkspace || "(未选择，等待页面选择)");
   if (auth.enabled) log("auth", "password protection enabled");
-  if (workspace) piVersionString().then((v) => log("pi", v));
+  if (startupWorkspace) piVersionString().then((v) => log("pi", v));
 });
 
 pool.startSweeper();

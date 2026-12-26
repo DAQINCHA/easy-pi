@@ -11,6 +11,7 @@ const EL_IDS = {
   sessionList: "sessionList", search: "sessionSearch", searchBtn: "sidebarSearchButton",
   searchPanel: "sidebarSearchPanel", searchClose: "sidebarSearchClose",
   newChat: "newChatBtn", brand: "brandHome", workspaceChip: "workspaceChip", workspaceName: "workspaceName",
+  sidebarTools: "sidebarTools", teamWorkspaceName: "teamWorkspaceName", projectChip: "projectChip", projectName: "projectName",
   menuBtn: "sidebarToggle", mobileNewChatBtn: "mobileNewChatBtn", title: "sessionTitle", brandVersion: "brandVersion",
   regenerateTitleBtn: "regenerateTitleBtn",
   settingsBtn: "settingsBtn", thread: "thread", messages: "messages", empty: "emptyState",
@@ -36,6 +37,7 @@ const state = {
   key: null, file: null, dormant: false, branchMap: {}, templates: [],
   workspace: "", needsWorkspace: false, workspaceError: "", canNativePick: false,
   workspaceLocked: false, allowedWorkspaces: [], accessRoots: null, guestWorkspacesEnabled: false,
+  workspaceGroups: null, teamWorkspaces: [], defaultWorkspace: "", switching: false, opening: 0,
   authEnabled: false, authModalOpen: false, piVersion: "",
   sessions: [], sessionsLimit: 80, sessionsHasMore: false,
   messages: [], forkMessages: [], forkBusy: false, pendingEdit: null,
@@ -111,7 +113,11 @@ const truncate = (t, n) => { const v = String(t ?? ""); return v.length > n ? v.
 const parseJson = (t) => { try { return JSON.parse(t); } catch { return null; } };
 const isLocalPage = () => ["127.0.0.1", "localhost", "::1", "[::1]"].includes(String((typeof location !== "undefined" && location.hostname) || "").toLowerCase());
 const canUseNativeWorkspacePick = () => Boolean(state.canNativePick) && isLocalPage();
-const fileApiUrl = (p, m) => `/api/file?path=${encodeURIComponent(p)}&mode=${encodeURIComponent(m || "meta")}`;
+// 文件链接和实时连接不能带自定义请求头，地址也必须记住生成它的工作区。
+function scopedUrl(url, workspace = state.workspace) {
+  return workspace ? url + (url.includes("?") ? "&" : "?") + "workspace=" + encodeURIComponent(workspace) : url;
+}
+const fileApiUrl = (p, m) => scopedUrl(`/api/file?path=${encodeURIComponent(p)}&mode=${encodeURIComponent(m || "meta")}`);
 const videoPosterUrl = (p, meta) => {
   const base = fileApiUrl(p, "poster");
   if (meta?.mtimeMs != null || meta?.size != null) {
@@ -158,8 +164,39 @@ async function copyText(rawText) {
   } finally { area.remove(); }
 }
 
+function recoverWorkspace() {
+  if (state.authModalOpen || state.needsWorkspace) return;
+  flushDraftSave();
+  closeEventStreams();
+  clearSessionSearch();
+  clearTaskBanners();
+  closeMenu();
+  dismissModal();
+  writeSessionFlag(TAB_KEY, "");
+  state.sessionEpoch++;
+  state.needsWorkspace = true;
+  state.opening = 0;
+  state.runtime.clear();
+  state.sessionNames.clear();
+  for (const item of state.attachments) item.abort?.abort();
+  attachmentDrafts.clear();
+  Object.assign(state, { key: null, file: null, workspace: "", messages: [], attachments: [], sessions: [], sessionGroups: null, sessionName: "", filter: "", live: null, streaming: false });
+  el.input.value = el.search.value = "";
+  setSessionSearchOpen(false);
+  state.pendingEdit = null;
+  renderPendingEditHint();
+  clearQueued();
+  clearOptimistic();
+  renderAttachments(); renderThread(); renderSessions(); updateHeader(); updateWorkspaceGate();
+  void loadAppAfterAuth();
+}
+
 async function api(path, body, opts = {}) {
   const options = body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+  const workspace = opts.workspace ?? state.workspace;
+  if (workspace && !path.startsWith("/api/auth/")) {
+    options.headers = { ...options.headers, "x-pi-workspace": encodeURIComponent(workspace) };
+  }
   const response = await fetch(path, options);
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -167,9 +204,10 @@ async function api(path, body, opts = {}) {
       state.authEnabled = true;
       if (!opts.skipAuthPrompt && !state.authModalOpen) {
         closeEventStreams();
-        openAuthModal({ disabled: Boolean(data?.disabled), onAuthenticated: () => { writeSessionFlag(PWA_ALIVE_KEY, "1"); location.reload(); } });
+        openAuthModal({ team: Boolean(data?.team), disabled: Boolean(data?.disabled), onAuthenticated: () => { writeSessionFlag(PWA_ALIVE_KEY, "1"); location.reload(); } });
       }
     }
+    if (data?.code === "workspace_unavailable" && workspace === state.workspace) recoverWorkspace();
     const err = new Error(data.error || "HTTP " + response.status);
     err.data = data;
     err.status = response.status;
@@ -325,7 +363,7 @@ function sessionFileForKey(key) {
 /* ------------------------------------------------------------------ */
 
 function sessionItemHtml(session, now = Date.now(), draftsMap = null) {
-  const active = state.key === "s:" + session.id;
+  const active = state.file ? state.file === session.file : state.key === "s:" + session.id;
   const rt = state.runtime.get(session.id);
   const running = Boolean(rt?.running) || (active && state.streaming);
   const errored = !running && Boolean(rt?.errored);
@@ -334,17 +372,18 @@ function sessionItemHtml(session, now = Date.now(), draftsMap = null) {
   const pinned = Boolean(session.pinned) && !session.archived;
   const hasDraft = !active && Boolean(draftTextFor(session.file, draftsMap));
   const f = escapeHtml(session.file);
+  const origin = pinned && state.workspaceGroups ? workspaceCaption(session.cwd) : "";
   const dot = running ? '<span class="session-spin" title="正在工作"></span>'
     : errored ? '<span class="error-dot" title="模型错误，会话已终止"></span>'
     : unread ? '<span class="unread-dot" title="已完成，未读"></span>' : "";
   const pinLabel = pinned ? "取消置顶" : "置顶会话";
-  const draggable = !!state.sessionGroups?.groups.length && !state.sessionGroups.error;
+  const draggable = !state.workspaceGroups && !!state.sessionGroups?.groups.length && !state.sessionGroups.error;
   const ops = session.archived ? "" :
     `<button class="session-action pin${pinned ? " on" : ""}" type="button" data-pin-file="${f}" title="${pinLabel}" aria-label="${pinLabel}">${ICON("pin")}</button>` +
     `<button class="session-action archive" type="button" data-archive-file="${f}" title="归档会话" aria-label="归档会话">${ICON("archive")}</button>`;
   return `<div class="session-wrap${active ? " active" : ""}${session.archived ? " archived" : ""}${pinned ? " pinned" : ""}${running ? " running" : ""}">` +
     `<button class="session-item${active ? " active" : ""}" data-file="${f}" draggable="${draggable}">` +
-    `<span class="row"><span class="t">${escapeHtml(label)}</span>${hasDraft ? '<span class="draft-tag" title="有未发出的草稿">草稿</span>' : ""}${dot}</span>` +
+    `<span class="row"><span class="session-label"><span class="t">${escapeHtml(label)}</span>${origin}</span>${hasDraft ? '<span class="draft-tag" title="有未发出的草稿">草稿</span>' : ""}${dot}</span>` +
     `<span class="m">${escapeHtml(relativeTime(session.updatedAt, now))}</span></button>${ops}` +
     `<button class="session-action more" type="button" data-menu-file="${f}" title="会话操作" aria-label="会话操作">${ICON("dots")}</button></div>`;
 }
@@ -353,8 +392,8 @@ let lastSessionsHtml = "";
 
 function sessionsForSidebar() {
   const list = state.sessions.slice();
-  if (state.file && !list.some((s) => s.file === state.file)) {
-    list.unshift({ file: state.file, id: (state.key || "").replace(/^s:/, ""), name: state.sessionName || "", title: sessionTitle(), updatedAt: new Date().toISOString(), archived: false, pinned: false });
+  if (state.file && (!state.workspaceGroups || state.messages.length) && !list.some((s) => s.file === state.file)) {
+    list.unshift({ file: state.file, cwd: state.workspace, id: (state.key || "").replace(/^s:/, ""), name: state.sessionName || "", title: sessionTitle(), updatedAt: new Date().toISOString(), archived: false, pinned: false });
   }
   return list;
 }
@@ -386,7 +425,7 @@ function searchHitHtml(hit) {
     `<button class="session-item${active ? " active" : ""}" data-file="${f}">` +
     `<span class="row"><span class="t">${highlightSearchText(hit.name || hit.title || "未命名会话", state.filter)}</span>` +
     `${hit.archived ? '<span class="hit-tag">已归档</span>' : ""}<span class="hit-tag">${hit.match === "title" ? "标题匹配" : "对话匹配"}</span></span>` +
-    `${hit.snippet ? `<span class="hit-snippet">${highlightSearchText(hit.snippet, state.filter)}</span>` : ""}</button>` +
+    `${state.workspaceGroups ? workspaceCaption(hit.cwd) : ""}${hit.snippet ? `<span class="hit-snippet">${highlightSearchText(hit.snippet, state.filter)}</span>` : ""}</button>` +
     `<button class="session-action more" type="button" data-menu-file="${f}" title="会话操作" aria-label="会话操作">${ICON("dots")}</button></div>`;
 }
 
@@ -465,14 +504,16 @@ function updateSessionSearch(event) {
 }
 
 async function runSessionSearch(query, seq) {
+  const workspace = state.workspace;
   const abort = new AbortController();
   state.searchAbort = abort;
-  const response = await fetch("/api/sessions/search", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ q: query }), signal: abort.signal,
+  const response = await fetch(scopedUrl("/api/sessions/search"), {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ q: query, scope: state.workspaceGroups ? "all" : "current" }), signal: abort.signal,
   });
   const data = await response.json().catch(() => ({}));
   if (seq !== state.searchSeq) return;
   if (!response.ok) {
+    if (data?.code === "workspace_unavailable" && workspace === state.workspace) recoverWorkspace();
     const err = new Error(data.error || "HTTP " + response.status);
     err.searchMessage = searchApiErrorMessage(response.status, data.error);
     throw err;
@@ -481,16 +522,30 @@ async function runSessionSearch(query, seq) {
   renderSessions();
 }
 
+const TAB_KEY = "piwebui.tabSession";
+const REMOVED_KEY = "piwebui.removedWorkspaces";
+const FAVORITES_KEY = "piwebui.favoriteWorkspaces";
+const PROJECT_VIEW_KEY = "piwebui.projectView";
 const GROUP_PREVIEW_LIMIT = 4;
 const GROUP_VIEW_KEY = "piwebui.groupView";
 
 function saveGroupView() {
+  if (state.workspaceGroups) {
+    store.setJson(PROJECT_VIEW_KEY, [...state.collapsedGroups]);
+    return;
+  }
   writeSessionFlag(GROUP_VIEW_KEY, JSON.stringify({
     workspace: state.workspace, collapsed: [...state.collapsedGroups], full: [...state.fullGroups],
   }));
 }
 
 function restoreGroupView() {
+  if (state.workspaceGroups) {
+    const saved = store.json(PROJECT_VIEW_KEY, []);
+    state.collapsedGroups = new Set(Array.isArray(saved) ? saved : []);
+    state.fullGroups = new Set();
+    return;
+  }
   const saved = parseJson(readSessionFlag(GROUP_VIEW_KEY));
   if (saved?.workspace === state.workspace && Array.isArray(saved.collapsed) && Array.isArray(saved.full)) {
     state.collapsedGroups = new Set(saved.collapsed);
@@ -502,6 +557,115 @@ function restoreGroupView() {
   }
 }
 
+function sessionWorkspace(file) {
+  return (state.workspaceGroups && sessionByFile(file)?.cwd) || state.workspace;
+}
+
+function workspaceLabel(path) {
+  const team = state.teamWorkspaces.find((item) => item.path === path);
+  const name = team?.name || basename(path) || path || "选择工作区";
+  if (!team && state.workspaceGroups?.some((g) => g.path !== path && g.name === name)) {
+    const parent = path.slice(0, path.lastIndexOf("/"));
+    return (parent ? basename(parent) : "") + "/" + name;
+  }
+  return name;
+}
+
+function workspaceCaption(path) {
+  if (!path) return "";
+  return `<span class="workspace-caption" title="${escapeHtml(path)}">${ICON("folder")}${escapeHtml(workspaceLabel(path))}</span>`;
+}
+
+function savedPaths(key) {
+  const paths = store.json(key, []);
+  return new Set(Array.isArray(paths) ? paths.filter((p) => typeof p === "string" && p) : []);
+}
+
+function changePathSet(key, path, add) {
+  const paths = savedPaths(key);
+  if (add) paths.add(path); else paths.delete(path);
+  store.setJson(key, [...paths]);
+}
+
+function removeWorkspace(path) {
+  const name = workspaceLabel(path);
+  openModal({
+    title: "从侧栏移除工作区",
+    body: `<p>移除「${escapeHtml(name)}」后，文件、会话和置顶记录都会保留。在输入框下方的工作区菜单中可以恢复。</p><p class="workspace-path">${escapeHtml(path)}</p>`,
+    actions: [{ label: "取消" }, { label: "从侧栏移除", kind: "primary", onClick: () => {
+      changePathSet(REMOVED_KEY, path, true);
+      renderSessions();
+    } }],
+  });
+}
+
+function renderWorkspaceGroups(list, now, drafts) {
+  const removed = savedPaths(REMOVED_KEY);
+  const groups = new Map(state.workspaceGroups.map((g) => [g.path, { ...g, rows: [] }]));
+  const pinned = [];
+  const ensure = (path) => {
+    if (!groups.has(path)) groups.set(path, { path, name: workspaceLabel(path), rows: [], count: 0 });
+    return groups.get(path);
+  };
+  if (state.workspace) ensure(state.workspace);
+  for (const session of list) {
+    if (session.archived) continue;
+    if (session.pinned) pinned.push(session);
+    else if (session.cwd) ensure(session.cwd).rows.push(session);
+  }
+  const parts = [];
+  const names = new Set(), duplicates = new Set();
+  for (const { name } of groups.values()) {
+    if (names.has(name)) duplicates.add(name);
+    names.add(name);
+  }
+  function section(id, label, rows, total, isPinned = false) {
+    const key = escapeHtml(id), name = escapeHtml(label), open = !state.collapsedGroups.has(id);
+    const full = isPinned || state.fullGroups.has(id);
+    const current = !isPinned && state.workspace === id;
+    const title = isPinned ? name : key;
+    const sub = !isPinned && duplicates.has(label) ? `<small>${escapeHtml(id.slice(0, id.lastIndexOf("/")) || "/")}</small>` : "";
+    parts.push(`<section class="project-group${current ? " is-current" : ""}"><div class="session-group-head">` +
+      `<button class="session-group-toggle project-toggle${open ? " open" : ""}" type="button" data-toggle-group="${key}" aria-expanded="${open}" title="${title}">` +
+      `${ICON(isPinned ? "pin" : "folder")}<span class="group-name">${name}${sub}</span><span class="chev">${ICON("right")}</span></button>`);
+    if (!isPinned) {
+      parts.push(`<button class="group-actions project-action" type="button" data-project-new="${key}" title="新建对话" aria-label="在${name}中新建对话">${ICON("plus")}</button>` +
+        `<button class="group-actions project-action" type="button" data-project-remove="${key}" title="从侧栏移除" aria-label="从侧栏移除${name}">${ICON("x")}</button>`);
+    }
+    parts.push("</div>");
+    if (open) {
+      parts.push('<div class="group-items">');
+      for (const row of full ? rows : rows.slice(0, GROUP_PREVIEW_LIMIT)) parts.push(sessionItemHtml(row, now, drafts));
+      if (!rows.length) parts.push('<div class="group-empty">暂无对话</div>');
+      if (!isPinned && total > GROUP_PREVIEW_LIMIT) {
+        const text = full ? "收起" : `展开全部 ${total} 条`;
+        parts.push(`<button class="group-more" type="button" data-group-more="${key}" aria-expanded="${full}" aria-label="${text} · ${name}">${ICON("down")}${text}</button>`);
+      }
+      parts.push("</div>");
+    }
+    parts.push("</section>");
+  }
+  if (pinned.length) section("pinned", "置顶", pinned, pinned.length, true);
+  for (const { path, name, count, rows } of groups.values()) {
+    if (removed.has(path) || (!rows.length && path !== state.workspace)) continue;
+    section(path, name, rows, Math.max(count, rows.length));
+  }
+  if (!parts.length) parts.push(`<div class="session-empty">${removed.size ? "可在输入框下方的工作区菜单恢复已移除的工作区" : "选择工作区后开始新对话"}</div>`);
+  paintSessions(parts);
+}
+
+function paintSessions(parts) {
+  const html = parts.join("");
+  if (html === lastSessionsHtml) return;
+  lastSessionsHtml = html;
+  suppressListFade();
+  el.sessionList.innerHTML = html;
+}
+
+function defaultFolder(workspace = state.workspace) {
+  return state.workspaceLocked ? store.get("piwebui.defaultFolder:" + workspace) : "";
+}
+
 function renderSessions() {
   // 后台更新列表时保留拖动中的节点，松手后再补画。
   if (el.sessionList.classList.contains("moving-session")) return;
@@ -510,6 +674,7 @@ function renderSessions() {
   const list = sessionsForSidebar();
   const now = Date.now();
   const drafts = readDrafts();
+  if (state.workspaceGroups) return renderWorkspaceGroups(list, now, drafts);
   const { groups, byFile, error } = state.sessionGroups || { groups: [], byFile: {} };
   const grouped = new Map(groups.map((g) => [g.id, []]));
   const pinned = [], ungrouped = [], archived = [];
@@ -521,19 +686,19 @@ function renderSessions() {
   }
   const parts = [];
   if (error) parts.push(`<div class="session-empty search-error">${escapeHtml(error)}</div>`);
-  else if (state.sessionGroups) parts.push(`<button class="group-create" type="button" data-create-group>${ICON("folder-plus")}新建分组</button>`);
+  else if (state.sessionGroups) parts.push(`<button class="group-create" type="button" data-create-group>${ICON("folder-plus")}新建文件夹</button>`);
   const pushGroup = (id, name, rows, custom = false) => {
     const open = !state.collapsedGroups.has(id), label = escapeHtml(name), key = escapeHtml(id);
-    const drag = custom && groups.length > 1 && !error ? ' draggable="true" title="拖动调整分组顺序"' : "";
+    const drag = custom && id !== defaultFolder() && groups.length > 1 && !error ? ' draggable="true" title="拖动调整文件夹顺序"' : "";
     parts.push(`<div class="session-group-head"><button class="session-group-toggle${open ? " open" : ""}" type="button" data-toggle-group="${key}" aria-expanded="${open}"${drag}>` +
-      `<span class="chev">${ICON("right")}</span><span class="group-name" title="${label}">${label}</span><span class="count">${rows.length}</span></button>`);
-    if (custom) parts.push(`<button class="group-actions" type="button" data-group-menu="${key}" title="分组操作" aria-label="管理分组「${label}」">${ICON("dots")}</button>`);
+      `<span class="chev">${ICON("right")}</span><span class="group-name" title="${label}">${label}</span>${custom && id === defaultFolder() ? '<span class="folder-default" title="本机默认">' + ICON("star") + "</span>" : ""}<span class="count">${rows.length}</span></button>`);
+    if (custom) parts.push(`<button class="group-actions" type="button" data-group-menu="${key}" title="文件夹操作" aria-label="管理文件夹「${label}」">${ICON("dots")}</button>`);
     parts.push("</div>");
     if (!open) return;
     if (!rows.length) return parts.push('<div class="group-empty">拖动会话到这里，或点「…」移入</div>');
     parts.push('<div class="group-items">');
     const full = state.fullGroups.has(id);
-    // 会话列表已按最近更新时间排列，分组时保留了这个顺序。
+    // 会话列表已按最近更新时间排列，按文件夹展示时保留了这个顺序。
     const visible = full ? rows : rows.slice(0, GROUP_PREVIEW_LIMIT);
     for (const s of visible) parts.push(sessionItemHtml(s, now, drafts));
     if (rows.length > GROUP_PREVIEW_LIMIT) {
@@ -543,7 +708,9 @@ function renderSessions() {
     parts.push("</div>");
   };
   if (pinned.length) pushGroup("pinned", "置顶", pinned);
-  for (const g of groups) {
+  const preferred = defaultFolder();
+  const ordered = preferred ? [...groups].sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred)) : groups;
+  for (const g of ordered) {
     parts.push(`<div data-drop-group="${escapeHtml(g.id)}">`);
     pushGroup(g.id, g.name, grouped.get(g.id), true);
     parts.push("</div>");
@@ -553,11 +720,7 @@ function renderSessions() {
   if (archived.length) pushGroup("archived", "归档", archived);
   if (!list.length && !groups.length) parts.push('<div class="session-empty">还没有会话<br>发一条消息就会出现在这里</div>');
   if (state.sessionsHasMore) parts.push('<button class="session-more" type="button" data-load-more><span>加载更早的会话</span></button>');
-  const html = parts.join("");
-  if (html === lastSessionsHtml) return;
-  lastSessionsHtml = html;
-  suppressListFade();
-  el.sessionList.innerHTML = html;
+  paintSessions(parts);
 }
 
 let suppressFadeTimer = 0;
@@ -568,22 +731,38 @@ function suppressListFade() {
 }
 
 function updateWorkspace() {
-  el.workspaceName.textContent = state.workspace ? (basename(state.workspace) || state.workspace) : "未选择工作目录";
-  el.workspaceChip.title = state.workspace ? "切换工作区 · " + state.workspace : "点击选择工作目录";
+  const main = Boolean(state.workspaceGroups);
+  const label = workspaceLabel(state.workspace);
+  el.sidebarTools.hidden = !main;
+  el.projectChip.hidden = !main;
+  el.workspaceChip.hidden = main;
+  el.workspaceName.textContent = state.workspaceLocked ? "团队空间" : label;
+  el.teamWorkspaceName.hidden = !state.workspaceLocked || !state.workspace;
+  el.teamWorkspaceName.textContent = label;
+  el.workspaceChip.title = state.workspaceLocked ? "切换团队工作区 · " + label : "切换工作区 · " + label;
+  el.projectName.textContent = label;
+  const scope = main ? "全部工作区" : "当前工作区";
+  el.search.placeholder = main ? "搜全部工作区和归档" : "搜标题、正文和归档";
+  el.search.setAttribute("aria-label", "搜索" + scope + "的对话和归档");
+  el.projectChip.title = state.workspace || "选择工作区";
+  el.projectChip.setAttribute("aria-label", state.workspace ? "切换工作区，当前为" + label : "选择工作区");
 }
 
 function updateWorkspaceGate() {
   const h = el.empty.querySelector("h1");
-  if (h) h.textContent = state.needsWorkspace ? "请先选择工作目录" : "今天想做点什么？";
+  const waiting = state.workspaceLocked ? "暂时没有可用的团队工作区" : "请先选择工作目录";
+  const greeting = state.workspaceGroups || state.workspaceLocked ? `我能为 ${workspaceLabel(state.workspace)} 做些什么？` : "今天想做点什么？";
+  if (h) h.textContent = state.needsWorkspace ? waiting : greeting;
   el.suggestions.hidden = Boolean(state.needsWorkspace);
   el.emptyPickBtn.hidden = !state.needsWorkspace;
+  el.emptyPickBtn.textContent = state.workspaceLocked ? "查看团队空间" : "选择工作目录";
   updateSendState();
   setStatus(state.needsWorkspace ? "请先选择工作目录" : "已连接");
 }
 
 function dismissModal() { el.modalLayer.hidden = true; el.modalLayer.innerHTML = ""; el.modalLayer.onclick = null; }
 
-const PICKER_LABEL = '<svg><use href="#i-folder"/></svg><span>选择工作区</span>';
+const PICKER_LABEL = '<svg><use href="#i-folder-plus"/></svg><span>选择新工作区</span>';
 const WORKSPACE_RECENT_KEY = "piwebui.workspaces";
 
 function readRecentWorkspaces() {
@@ -591,19 +770,46 @@ function readRecentWorkspaces() {
   return Array.isArray(raw) ? raw.filter((i) => typeof i === "string").slice(0, 8) : [];
 }
 const rememberWorkspace = (p) => store.setJson(WORKSPACE_RECENT_KEY, [p, ...readRecentWorkspaces().filter((i) => i !== p)].slice(0, 8));
-const forgetWorkspace = (p) => store.setJson(WORKSPACE_RECENT_KEY, readRecentWorkspaces().filter((i) => i !== p));
+function allowedShortcut(path) {
+  return !state.accessRoots || state.accessRoots.some((root) => path === root || path.startsWith(root.endsWith("/") ? root : root + "/"));
+}
 
-function recentListHtml(items, { removable = false, attr = "data-recent" } = {}) {
-  if (state.accessRoots) {
-    items = items.filter((item) => state.accessRoots.some((root) =>
-      item === root || item.startsWith(root.endsWith("/") ? root : root + "/")));
-  }
-  if (!items.length) return removable ? '<div class="ws-menu-empty">还没有其他目录</div>' : "";
-  return '<div class="ws-menu-label">最近使用</div><div class="ws-menu-list">' + items.map((item) => {
+function recentListHtml(items, { attr = "data-recent", title = "最近使用" } = {}) {
+  const paths = items.filter(allowedShortcut);
+  if (!paths.length) return "";
+  return `<div class="ws-menu-label">${escapeHtml(title)}</div><div class="ws-menu-list">` + paths.map((item) => {
     const e = escapeHtml(item);
-    const btn = `<button class="recent-item" type="button" ${attr}="${e}"><span class="recent-name">${escapeHtml(basename(item) || item)}</span><span class="recent-path">${e}</span></button>`;
-    return removable ? `<div class="recent-row">${btn}<button class="recent-remove" type="button" data-remove-recent="${e}" title="从最近使用中移除" aria-label="从最近使用中移除">${ICON("x")}</button></div>` : btn;
+    return `<button class="recent-item" type="button" ${attr}="${e}"><span class="recent-name">${escapeHtml(workspaceLabel(item))}</span><span class="recent-path">${e}</span></button>`;
   }).join("") + "</div>";
+}
+
+function removedWorkspacesHtml() {
+  const paths = [...savedPaths(REMOVED_KEY)].filter(allowedShortcut);
+  if (!paths.length) return "";
+  return '<details class="removed-projects"><summary>已移除的工作区</summary>' + paths.map((path) =>
+    `<button class="restore-project" type="button" data-restore-project="${escapeHtml(path)}"><span title="${escapeHtml(path)}">${escapeHtml(path)}</span>恢复</button>`
+  ).join("") + "</details>";
+}
+
+function restoreWorkspace(path) {
+  changePathSet(REMOVED_KEY, path, false);
+  state.collapsedGroups.delete(path);
+  saveGroupView();
+  renderSessions();
+  toast("已恢复工作区 · " + workspaceLabel(path));
+}
+
+function favoriteButton(path) {
+  const saved = savedPaths(FAVORITES_KEY).has(path);
+  const label = saved ? "取消收藏" : "收藏工作区";
+  return `<button type="button" class="favorite-project" data-favorite-project="${escapeHtml(path)}" title="${label}" aria-label="${label} · ${escapeHtml(workspaceLabel(path))}" aria-pressed="${saved}">${ICON("star")}</button>`;
+}
+
+function toggleFavorite(button) {
+  const path = button.getAttribute("data-favorite-project");
+  if (!path) return;
+  changePathSet(FAVORITES_KEY, path, !savedPaths(FAVORITES_KEY).has(path));
+  button.outerHTML = favoriteButton(path);
 }
 
 function openWorkspaceBrowser(initialPath, options = {}) {
@@ -611,8 +817,8 @@ function openWorkspaceBrowser(initialPath, options = {}) {
   const customSelect = typeof options.onSelect === "function" ? options.onSelect : null;
   let selecting = false;
   const modal = openModal({
-    title: options.title || "选择工作目录", className: "modal-dir-browser",
-    body: `<div class="dir-browser"><div class="dir-bar"><input class="field dir-path-input" id="dirPathInput" placeholder="/绝对/路径" autocomplete="off" spellcheck="false"><button class="btn dir-go-btn" type="button" id="dirGoBtn">前往</button></div><div class="dir-nav" id="dirNav"><button class="dir-nav-btn" type="button" id="dirUpBtn" disabled>上级</button><div class="dir-roots" id="dirRoots"></div><label class="dir-hidden-toggle"><input type="checkbox" id="dirShowHidden"><span id="dirHiddenLabel">隐藏目录</span></label></div><div class="dir-error" id="dirError" hidden></div><div class="dir-list" id="dirList" role="list"></div><div class="dir-note" id="dirNote" hidden></div></div>`,
+    title: options.title || "选择工作区", className: "modal-dir-browser",
+    body: `<div class="dir-browser"><div class="dir-bar"><input class="field dir-path-input" id="dirPathInput" placeholder="/绝对/路径" autocomplete="off" spellcheck="false">${customSelect ? "" : '<span id="dirFavorite"></span>'}<button class="btn dir-go-btn" type="button" id="dirGoBtn">前往</button></div><div class="dir-nav" id="dirNav"><button class="dir-nav-btn" type="button" id="dirUpBtn" disabled>上级</button><div class="dir-roots" id="dirRoots"></div><label class="dir-hidden-toggle"><input type="checkbox" id="dirShowHidden"><span id="dirHiddenLabel">隐藏目录</span></label></div><div class="dir-error" id="dirError" hidden></div><div class="dir-list" id="dirList" role="list"></div><div class="dir-note" id="dirNote" hidden></div>${customSelect ? "" : removedWorkspacesHtml()}</div>`,
     actions: [
       { label: "取消", onClick: () => {
         if (typeof options.onCancel === "function") {
@@ -655,6 +861,7 @@ function openWorkspaceBrowser(initialPath, options = {}) {
       if (seq !== loadSeq || !document.body.contains(modal.card)) return;
       currentPath = data.path || ""; parentPath = data.parent || null;
       if (!inputDirty) input.value = currentPath;
+      if (!customSelect) q("#dirFavorite").innerHTML = input.value === currentPath ? favoriteButton(currentPath) : "";
       upBtn.disabled = !parentPath;
       hiddenLabel.textContent = data.hiddenCount ? `隐藏目录 (${data.hiddenCount})` : "隐藏目录";
       rootsBox.innerHTML = (data.roots || []).map((r) => `<button class="dir-nav-btn${r.path === currentPath ? " active" : ""}" type="button" data-root-path="${escapeHtml(r.path)}">${escapeHtml(r.label)}</button>`).join("");
@@ -669,12 +876,16 @@ function openWorkspaceBrowser(initialPath, options = {}) {
       listBox.innerHTML = '<div class="dir-empty">请检查路径是否正确，或点击「主目录」重新浏览。</div>';
     }
   }
-  input.addEventListener("input", () => { inputDirty = true; });
+  input.addEventListener("input", () => { inputDirty = true; if (!customSelect) q("#dirFavorite").innerHTML = ""; });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); void loadDir(input.value.trim()); } });
   q("#dirGoBtn").addEventListener("click", () => void loadDir(input.value.trim()));
   upBtn.addEventListener("click", () => { if (parentPath) void loadDir(parentPath); });
   hiddenCheck.addEventListener("change", () => { includeHidden = hiddenCheck.checked; void loadDir(currentPath, { forceSyncInput: false }); });
   modal.card.addEventListener("click", (e) => {
+    const favorite = e.target.closest("[data-favorite-project]");
+    if (favorite) return toggleFavorite(favorite);
+    const restore = e.target.closest("[data-restore-project]");
+    if (restore) { restoreWorkspace(restore.getAttribute("data-restore-project")); modal.close(); return; }
     const t = e.target.closest("[data-root-path],[data-dir-path]");
     if (t) void loadDir(t.getAttribute("data-root-path") || t.getAttribute("data-dir-path"));
   });
@@ -690,11 +901,11 @@ function openWorkspacePicker() {
       : '<div class="ws-menu-hint">管理员已限定可用工作目录，请从下面选择一个。</div>';
     const listHtml = allowed.length
       ? '<div class="recent-list">' + allowed.map((p) =>
-        `<div class="recent-row"><button class="recent-item" type="button" data-locked-ws="${escapeHtml(p)}"><span class="recent-name">${escapeHtml(basename(p) || p)}</span><span class="recent-path">${escapeHtml(p)}</span></button></div>`
+        `<div class="recent-row"><button class="recent-item" type="button" data-locked-ws="${escapeHtml(p)}"><span class="recent-name">${escapeHtml(workspaceLabel(p))}</span><span class="recent-path">${escapeHtml(p)}</span></button></div>`
       ).join("") + "</div>"
       : '<div class="ws-menu-hint">管理员暂未分配可用目录，添加后点击这里即可刷新</div><div style="margin-top:10px"><button class="btn primary" type="button" id="workspaceRefreshAllowed">刷新目录列表</button></div>';
     const modal = openModal({
-      title: "选择工作目录",
+      title: "团队空间",
       body: hint + listHtml,
       actions: [{ label: "关闭" }],
     });
@@ -746,67 +957,48 @@ function openWorkspacePicker() {
 }
 
 async function openWorkspaceMenu() {
+  const anchor = state.workspaceGroups ? el.projectChip : el.workspaceChip;
+  if (state.menuAnchor === anchor && !el.menuLayer.hidden) return closeMenu();
+  const current = state.workspace || "";
   if (state.workspaceLocked) {
-    let allowed = Array.isArray(state.allowedWorkspaces) ? state.allowedWorkspaces : [];
-    let current = state.workspace || "";
     try {
       const data = await api("/api/workspace/allowed");
-      const prevWorkspace = state.workspace || "";
-      if (data.workspace === null || typeof data.workspace === "string") {
-        const nextWorkspace = data.workspace || "";
-        if (prevWorkspace !== nextWorkspace) {
-          state.workspace = nextWorkspace;
-          state.needsWorkspace = !nextWorkspace;
-          current = state.workspace;
-          updateWorkspace();
-          updateWorkspaceGate();
-          void loadAppAfterAuth();
-          return;
-        }
-        state.workspace = nextWorkspace;
-        current = state.workspace;
-        updateWorkspace();
-      }
-      if (Array.isArray(data.workspaces)) {
-        state.allowedWorkspaces = data.workspaces;
-        allowed = data.workspaces;
-      }
-    } catch { /* use current state */ }
-    const others = allowed.filter((p) => p && p !== current);
-    let html = current
-      ? `<div class="ws-menu-head"><div class="ws-menu-name">${escapeHtml(basename(current) || current)}</div><div class="ws-menu-path" title="${escapeHtml(current)}">${escapeHtml(current)}</div></div>`
-      : '<div class="ws-menu-head"><div class="ws-menu-name">暂未分配工作目录</div></div>';
-    if (others.length) {
-      html += '<div class="ws-menu-label">已分配目录</div><div class="recent-list">' + others.map((p) =>
-        `<div class="recent-row"><button class="recent-item" type="button" data-allowed-ws="${escapeHtml(p)}"><span class="recent-name">${escapeHtml(basename(p) || p)}</span><span class="recent-path">${escapeHtml(p)}</span></button></div>`
-      ).join("") + "</div>";
-    }
-    if (!allowed.length) html += '<div class="ws-menu-hint">管理员暂未分配可用目录，添加后点击这里即可刷新</div>';
-    else if (allowed.length === 1) html += '<div class="ws-menu-hint">当前仅分配了这 1 个工作目录</div>';
-    openMenu(el.workspaceChip, [], { html, align: "left", preferUp: true, className: "workspace-menu", matchAnchorWidth: true });
-    el.menuLayer.querySelector(".menu")?.addEventListener("click", (e) => {
-      const target = e.target.closest("[data-allowed-ws]");
-      if (target) switchToWorkspace(target.getAttribute("data-allowed-ws"));
-    });
+      if (current !== state.workspace) return;
+      if (data.workspace !== current) return recoverWorkspace();
+      state.allowedWorkspaces = data.workspaces || [];
+      state.teamWorkspaces = data.teamWorkspaces || [];
+      state.defaultWorkspace = data.defaultWorkspace;
+      updateWorkspace();
+      updateWorkspaceGate();
+    } catch (e) { return toast(e.message, "error"); }
+    const items = state.allowedWorkspaces.map((path) => ({
+      label: workspaceLabel(path), icon: "folder", sub: path, active: path === current,
+      badge: path === state.defaultWorkspace ? "默认" : "",
+      onClick: () => { if (path !== current) void switchToWorkspace(path); },
+    }));
+    openMenu(anchor, items, { align: "left", preferUp: true, radio: true, className: "workspace-menu", matchAnchorWidth: true });
     return;
   }
-  const current = state.workspace || "";
-  const recent = readRecentWorkspaces().filter((i) => i !== current);
+
   const btnId = canUseNativeWorkspacePick() ? "workspacePick" : "workspaceBrowse";
-  const html = `<div class="ws-menu-head"><div class="ws-menu-name">${escapeHtml(basename(current) || current)}</div>` +
-    `<div class="ws-menu-path" title="${escapeHtml(current)}">${escapeHtml(current)}</div></div>` +
+  const favorites = savedPaths(FAVORITES_KEY), removed = savedPaths(REMOVED_KEY);
+  const paths = new Set([...(state.workspaceGroups || []).map((g) => g.path), ...readRecentWorkspaces()]);
+  const listed = [...paths].filter((p) => p !== current && !favorites.has(p) && !removed.has(p));
+  const html = `<div class="ws-menu-head"><div class="ws-menu-name">${escapeHtml(workspaceLabel(current))}</div>` +
+    `<div class="ws-menu-path" title="${escapeHtml(current)}">${escapeHtml(current)}</div>${favoriteButton(current)}</div>` +
     `<button class="picker-btn" type="button" id="${btnId}">${PICKER_LABEL}</button>` +
-    `<div class="ws-menu-hint">${state.streaming ? "当前会话会在后台继续，不会中断。" : "旧目录的会话不会丢。"}</div>` +
-    recentListHtml(recent, { removable: true, attr: "data-recent" }) +
-    (state.guestWorkspacesEnabled ? '<div class="menu-sep"></div><button class="menu-item" type="button" id="workspaceGuestManage"><span class="mi-ico">' + ICON('folder') + '</span><span class="grow"><span class="mi-label">访客目录</span></span></button>' : "");
-  openMenu(el.workspaceChip, [], { html, align: "left", preferUp: true, className: "workspace-menu", matchAnchorWidth: true });
-  el.menuLayer.querySelector(".menu")?.addEventListener("click", (e) => {
-    const rm = e.target.closest("[data-remove-recent]");
-    if (rm) { e.preventDefault(); e.stopPropagation(); forgetWorkspace(rm.getAttribute("data-remove-recent")); openWorkspaceMenu(); return; }
+    removedWorkspacesHtml() +
+    recentListHtml([...favorites].filter((p) => p !== current && !removed.has(p)), { title: "收藏" }) +
+    recentListHtml(listed, { title: "其他工作区" });
+  const menu = openMenu(anchor, [], { html, align: "left", preferUp: true, className: "workspace-menu" });
+  menu.addEventListener("click", (e) => {
+    const restore = e.target.closest("[data-restore-project]");
+    if (restore) { restoreWorkspace(restore.getAttribute("data-restore-project")); closeMenu(); return; }
+    const favorite = e.target.closest("[data-favorite-project]");
+    if (favorite) return toggleFavorite(favorite);
     const pick = e.target.closest("#workspacePick");
     if (pick) return void pickWorkspace(pick);
-    if (e.target.closest("#workspaceBrowse")) { closeMenu(); openWorkspaceBrowser(state.workspace); return; }
-    if (e.target.closest("#workspaceGuestManage")) { closeMenu(); void openGuestWorkspacesModal(); return; }
+    if (e.target.closest("#workspaceBrowse")) { closeMenu(); openWorkspaceBrowser(current); return; }
     const rec = e.target.closest("[data-recent]");
     if (rec) switchToWorkspace(rec.getAttribute("data-recent"));
   });
@@ -825,51 +1017,28 @@ async function pickWorkspace(button) {
   finally { if (document.body.contains(button)) { button.disabled = false; button.innerHTML = label; } }
 }
 
-async function switchToWorkspace(path, sessionFile = null) {
+async function switchToWorkspace(path) {
   if (!path || state.switching) return;
-  if (!state.needsWorkspace && path === state.workspace) { toast("当前已经是这个目录"); closeMenu(); dismissModal(); return; }
   state.switching = true;
+  const epoch = state.sessionEpoch;
   try {
     const data = await api("/api/workspace", { path });
-    if (!state.needsWorkspace && data.workspace === state.workspace) { toast("当前已经是这个目录"); closeMenu(); dismissModal(); return; }
+    if (epoch !== state.sessionEpoch) return;
     if (Array.isArray(data.allowedWorkspaces)) state.allowedWorkspaces = data.allowedWorkspaces;
-    if (!state.workspaceLocked) rememberWorkspace(data.workspace);
-    closeMenu(); state.needsWorkspace = false; state.workspaceError = ""; dismissModal();
-    if (sessionFile) {
-      // 通知可能来自已切走的工作区。直接打开原会话，沿用切会话时的草稿保存逻辑。
-      await openSession(sessionFile);
-      loadTemplates();
-      return;
+    if (data.teamWorkspaces) state.teamWorkspaces = data.teamWorkspaces;
+    if (!state.workspaceLocked) {
+      rememberWorkspace(data.workspace);
+      changePathSet(REMOVED_KEY, data.workspace, false);
     }
-    await resetToWorkspace(data);
-    toast(data.saved ? "已切换到 " + (basename(data.workspace) || data.workspace)
-      : `目录已切换，但没能保存到本机配置：${data.saveError || "未知原因"}；重启后需要重新选择`, data.saved ? "" : "error");
-  } catch (e) { toast("切换失败：" + e.message, "error"); }
+    closeMenu();
+    dismissModal();
+    if (!state.needsWorkspace && data.workspace === state.workspace) { renderSessions(); return; }
+    state.piVersion = data.piVersion || state.piVersion;
+    await newSession({ workspace: data.workspace });
+    if (window.innerWidth <= 900) closeMobileSidebar();
+    if (!data.saved) toast("工作区已切换，但无法保存选择 · " + (data.saveError || "未知原因"), "error");
+  } catch (e) { toast("切换工作区失败 · " + e.message, "error"); }
   finally { state.switching = false; }
-}
-
-async function resetToWorkspace(data) {
-  if (state.es) { state.es.close(); state.es = null; }
-  for (const item of state.attachments) item?.abort?.abort();
-  stopLiveRate();
-  clearQueued();
-  clearOptimistic();
-  Object.assign(state, {
-    key: null, file: null, workspace: data.workspace || state.workspace, piVersion: data.piVersion || state.piVersion,
-    messages: [], models: [], commands: [], thinkingLevels: ["off"], model: null, thinkingLevel: "off",
-    sessionName: "", sessionsAppliedSeq: nextSessionsSeq(), stats: {}, streaming: false,
-    attachments: [], live: null, turnRate: null, turnStartedAt: 0, turnTokens: 0, turnEstTokens: 0,
-    sessions: applySessionList(data.sessions || []), sessionsLimit: 80, sessionsHasMore: Boolean(data.hasMore),
-    sessionGroups: data.sessionGroups,
-    task: createTaskState(), turnFiles: new Map(), turnSummary: null, turnSummaryOpen: false, filter: "",
-  });
-  restoreGroupView();
-  for (const m of [state.sessionNames, state.toolResults, state.toolLive, state.toolOpen]) m.clear();
-  loadTemplates();
-  setSessionSearchOpen(false);
-  renderAttachments(); renderThread(); renderSessions(); updateWorkspace(); updateWorkspaceGate();
-  updateChips(); updateStats(); updateSendState();
-  try { await newSession(); } catch (e) { toast("已切换目录，但新建会话失败：" + e.message, "error"); }
 }
 
 /* ------------------------------------------------------------------ */
@@ -892,7 +1061,7 @@ function updateHeader() {
   // 旧版 Mac 客户端只在窗口布局变化时重新测量可点击区域。
   if (layoutChanged && window.__easyPiShellLayout) window.dispatchEvent(new window.Event("resize"));
   if (el.brandVersion) el.brandVersion.textContent = ("Pi " + state.piVersion).trim();
-  document.title = title + " · Easy-Pi WebUI";
+  document.title = title + (state.workspaceLocked ? " · Easy Pi 团队空间" : " · Easy-Pi WebUI");
 }
 
 const THINKING_LABELS = { off: "关闭", none: "无", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大", ultra: "超高" };
@@ -986,7 +1155,7 @@ function updateSendState() {
   const hasText = el.input.value.trim().length > 0 || state.attachments.length > 0;
   const stop = state.streaming && !hasText;
   el.sendBtn.classList.toggle("is-stop", stop);
-  el.sendBtn.disabled = !state.streaming && !hasText;
+  el.sendBtn.disabled = Boolean(state.opening) || (!state.streaming && !hasText);
   setHidden(el.sendBtn.querySelector(".send-icon"), stop);
   setHidden(el.sendBtn.querySelector(".stop-icon"), !stop);
   el.sendBtn.title = stop ? "停止（Esc）" : state.streaming ? "发送并排队到下一轮（Enter）" : hasText ? "发送" : "输入内容后发送";
@@ -1067,7 +1236,7 @@ function toolImages(result) {
 
 const imagesHtml = (images) => !images?.length ? "" :
   '<div class="tool-images">' + images.map((i) => (i.thumbUrl || i.url)
-    ? `<img src="${escapeHtml(i.thumbUrl || i.url)}" data-full-src="${escapeHtml(i.url || i.thumbUrl)}" alt="工具返回的图片" loading="lazy" decoding="async">`
+    ? `<img src="${escapeHtml(scopedUrl(i.thumbUrl || i.url))}" data-full-src="${escapeHtml(i.url || i.thumbUrl)}" alt="工具返回的图片" loading="lazy" decoding="async">`
     : `<img src="data:${escapeHtml(i.mimeType)};base64,${escapeHtml(i.data)}" alt="工具返回的图片" loading="lazy" decoding="async">`).join("") + "</div>";
 
 function collectTurnImages(turn) {
@@ -1365,7 +1534,7 @@ function userNode(message, index, ctx = {}) {
       const thumb = safeSessionImgUrl(i.thumbUrl) || safeSessionImgUrl(i.url);
       if (thumb) {
         const full = safeSessionImgUrl(i.url) || thumb;
-        return `<img src="${escapeHtml(thumb)}" data-full-src="${escapeHtml(full)}" alt="图片" loading="lazy" decoding="async">`;
+        return `<img src="${escapeHtml(scopedUrl(thumb))}" data-full-src="${escapeHtml(full)}" alt="图片" loading="lazy" decoding="async">`;
       }
       return `<img src="data:${escapeHtml(i.mimeType || "image/png")};base64,${escapeHtml(i.data || "")}" alt="图片">`;
     }).join("") + "</div>";
@@ -2065,7 +2234,13 @@ function writeDrafts(map) {
   } catch { /* ignore */ }
 }
 
-const draftKeyFor = (file) => file || DRAFT_TMP_KEY;
+// 空白会话在第一条消息写入前没有可重新打开的文件，按工作区保存输入。
+const attachmentDrafts = new Map();
+const draftKeyFor = (file, workspace = state.workspace) => file || (workspace ? DRAFT_TMP_KEY + ":" + workspace : DRAFT_TMP_KEY);
+function currentDraftFile() {
+  if ((state.workspaceGroups || state.workspaceLocked) && !state.messages.length && !state.sessions.some((s) => s.file === state.file)) return null;
+  return state.file;
+}
 function draftTextFor(file, map = null) {
   const e = (map || readDrafts())[draftKeyFor(file)];
   return e && typeof e.text === "string" ? e.text : "";
@@ -2073,7 +2248,7 @@ function draftTextFor(file, map = null) {
 
 function saveDraftNow() {
   if (state.pendingEdit) return;
-  const key = draftKeyFor(state.file), text = el.input ? el.input.value : "";
+  const key = draftKeyFor(currentDraftFile()), text = el.input ? el.input.value : "";
   const map = { ...readDrafts() };
   if (text) map[key] = { text, at: Date.now() };
   else delete map[key];
@@ -2084,8 +2259,8 @@ function saveDraftNow() {
 
 function scheduleDraftSave() { if (!draftTimer) draftTimer = setTimeout(() => { draftTimer = 0; saveDraftNow(); }, 350); }
 function flushDraftSave() { if (draftTimer) { clearTimeout(draftTimer); draftTimer = 0; } saveDraftNow(); }
-function clearDraftFor(file) {
-  const key = draftKeyFor(file), map = { ...readDrafts() };
+function clearDraftFor(file, workspace = state.workspace) {
+  const key = draftKeyFor(file, workspace), map = { ...readDrafts() };
   if (!(key in map)) return;
   delete map[key]; writeDrafts(map);
 }
@@ -2104,11 +2279,27 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pageshow", (event) => { if (event.persisted) resumeConnectionsIfNeeded(); });
 window.addEventListener("online", () => resumeConnectionsIfNeeded());
 
-function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
-  const switched = state.key !== snapshot.key;
-  const workspaceChanged = Boolean(snapshot.workspace && state.workspace && snapshot.workspace !== state.workspace);
+function applySnapshot(snapshot, seq = nextSessionsSeq()) {
+  const workspaceChanged = Boolean(snapshot.workspace && snapshot.workspace !== state.workspace);
+  const switched = workspaceChanged || state.key !== snapshot.key;
   const sameSession = !switched && state.file === (snapshot.sessionFile || null);
-  if (switched && (state.key || state.file || el.input?.value)) flushDraftSave();
+  if (switched) {
+    state.wakingPromise = null;
+    if (state.key || state.file || el.input?.value) flushDraftSave();
+    if (state.attachments.length && !state.pendingEdit) attachmentDrafts.set(draftKeyFor(currentDraftFile()), state.attachments);
+    if (state.slash) closeSlash();
+  }
+  if (workspaceChanged) {
+    state.sessionsLimit = 80;
+    state.sessionsAppliedSeq = seq;
+    if (!state.workspaceGroups) {
+      state.runtime.clear();
+      state.sessions = [];
+      if (state.filter) setSessionSearchOpen(false);
+    }
+    if (!state.workspaceLocked) rememberWorkspace(snapshot.workspace);
+  }
+  if (snapshot.workspace) { state.needsWorkspace = false; state.workspaceError = ""; }
   const file = snapshot.sessionFile || null;
   Object.assign(state, {
     key: snapshot.key, file, dormant: Boolean(snapshot.dormant),
@@ -2125,15 +2316,18 @@ function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
   const stale = sameSession && seq < state.sessionsAppliedSeq;
   if (known && (known.seq > seq || !snapName)) state.sessionName = known.name;
   else if (!stale) state.sessionName = snapName;
-  if (switched) { stopLiveRate(); Object.assign(state, { turnRate: null, turnStartedAt: 0, turnTokens: 0, turnEstTokens: 0 }); }
+  if (switched) { stopLiveRate(); Object.assign(state, { live: null, activity: "", turnRate: null, turnStartedAt: 0, turnTokens: 0, turnEstTokens: 0 }); }
   if (!state.streaming) { state.live = null; stopLiveRate(); } else ensureLiveRate();
   if (switched || !state.streaming) clearQueued();
   if (switched && state.streaming && snapshot.queue) applyQueueUpdate(snapshot.queue);
   if (switched || !state.streaming) for (const m of [state.toolResults, state.toolLive, state.toolOpen, state.procOpen, state.skillOpen, state.attachOpen]) m.clear();
   if (switched) {
     clearOptimistic();
-    if (options.resetComposer) { for (const i of state.attachments) i?.abort?.abort(); state.attachments = []; renderAttachments(); }
-    state.pendingEdit = null; renderPendingEditHint(); restoreDraftFor(state.file);
+    const draftFile = currentDraftFile(), draftKey = draftKeyFor(draftFile);
+    state.attachments = attachmentDrafts.get(draftKey) || [];
+    attachmentDrafts.delete(draftKey);
+    renderAttachments();
+    state.pendingEdit = null; renderPendingEditHint(); restoreDraftFor(draftFile);
     Object.assign(state, { ctxWarnDismissedFor: "", ctxPercent: null, turnFiles: new Map(), turnSummary: null, turnSummaryOpen: false });
     dispatchTask({ type: "__session", key: snapshot.key });
   }
@@ -2141,15 +2335,23 @@ function applySnapshot(snapshot, seq = nextSessionsSeq(), options = {}) {
   dispatchTask({ type: "__hydrate", snapshot });
   syncTurnFilesFromTask();
   if (file && !stale && snapName) rememberSessionName(file, state.sessionName, seq);
-  if (Array.isArray(snapshot.sessions) && seq >= state.sessionsAppliedSeq) {
+  if (!state.workspaceGroups && Array.isArray(snapshot.sessions) && seq >= state.sessionsAppliedSeq) {
     state.sessionsAppliedSeq = seq;
     state.sessions = workspaceChanged ? applySessionList(snapshot.sessions) : mergeSessionList(snapshot.sessions);
     state.sessionGroups = snapshot.sessionGroups;
     if (workspaceChanged) restoreGroupView();
     if (typeof snapshot.hasMore === "boolean" && (!snapshot.limit || snapshot.limit >= state.sessionsLimit)) state.sessionsHasMore = snapshot.hasMore;
   }
-  if (state.file) store.setJson("piwebui.last", { file: state.file, id: (state.key || "").replace(/^s:/, "") });
-  updateWorkspace(); renderThread(); renderSessions(); updateChips(); updateStats(); updateSendState();
+  const last = { workspace: state.workspace, file: state.file };
+  writeSessionFlag(TAB_KEY, JSON.stringify(last));
+  store.setJson(state.workspaceLocked ? "piwebui.last:" + state.workspace : "piwebui.last", last);
+  if (workspaceChanged) {
+    applyTemplates({});
+    void loadTemplates();
+    if (state.workspaceLocked || !state.statusEs) connectSessionEvents();
+  }
+  updateWorkspace(); updateWorkspaceGate(); renderThread(); renderSessions(); updateChips(); updateStats(); updateSendState();
+  if (state.workspaceGroups && switched) void refreshSessions();
   syncConnectionHint("已连接");
   for (const r of snapshot.pendingUi || []) showUiDialog(r);
 }
@@ -2161,14 +2363,28 @@ function applySnapshotAndStream(data, seq) {
   if (data.snapshot.key !== prevKey) connectStream();
 }
 
-async function openSession(file, { lazy = true } = {}) {
+async function loadSessionSnapshot(path, body, workspace) {
+  if (state.forkBusy) throw new Error("正在切换会话分支，请稍后再试");
   const epoch = ++state.sessionEpoch, seq = nextSessionsSeq();
-  const snapshot = await api("/api/session/open", { file, lazy: Boolean(lazy) });
-  if (epoch !== state.sessionEpoch) return;
-  applySnapshot(snapshot, seq);
-  if (state.dormant) { if (state.es) { state.es.close(); state.es = null; } state.replaying = false; }
-  else connectStream();
-  markSeen(true);
+  state.opening = epoch;
+  updateSendState();
+  try {
+    const snapshot = await api(path, body, { workspace });
+    if (epoch !== state.sessionEpoch) return false;
+    applySnapshot(snapshot, seq);
+    if (state.dormant) {
+      if (state.es) { state.es.close(); state.es = null; }
+      state.replaying = false;
+    } else connectStream();
+    markSeen(true);
+    return true;
+  } finally {
+    if (state.opening === epoch) { state.opening = 0; updateSendState(); }
+  }
+}
+
+function openSession(file, { lazy = true, workspace = sessionWorkspace(file) } = {}) {
+  return loadSessionSnapshot("/api/session/open", { file, lazy: Boolean(lazy) }, workspace);
 }
 
 async function ensureLiveSession() {
@@ -2195,14 +2411,13 @@ async function ensureLiveSession() {
 }
 
 async function newSession(options = {}) {
-  if (state.needsWorkspace) return openWorkspacePicker();
-  const epoch = ++state.sessionEpoch, seq = nextSessionsSeq();
-  const snapshot = await api("/api/session/new", {});
-  if (epoch !== state.sessionEpoch) return;
-  applySnapshot(snapshot, seq, options);
-  connectStream(); markSeen(true);
+  if (state.needsWorkspace && !options.workspace) return openWorkspacePicker();
+  const workspace = options.workspace || state.workspace, groupId = defaultFolder(workspace);
+  if (!await loadSessionSnapshot("/api/session/new", groupId ? { groupId } : {}, workspace)) return false;
+  const epoch = state.sessionEpoch;
   if (window.innerWidth > 900) el.input.focus();
   await applySavedDefaults();
+  return epoch === state.sessionEpoch;
 }
 
 function connectStream(options = {}) {
@@ -2214,7 +2429,7 @@ function connectStream(options = {}) {
   if (!options.resyncOnHello) state.lastSeq = 0;
   let helloed = false;
   state.replaying = true; dispatchTask({ type: "__replay", on: true });
-  const source = new EventSource("/api/events?key=" + encodeURIComponent(state.key) + (state.file ? "&file=" + encodeURIComponent(state.file) : "") + (resumeSince > 0 ? "&since=" + encodeURIComponent(String(resumeSince)) : ""));
+  const source = new EventSource(scopedUrl("/api/events?key=" + encodeURIComponent(state.key) + (state.file ? "&file=" + encodeURIComponent(state.file) : "") + (resumeSince > 0 ? "&since=" + encodeURIComponent(String(resumeSince)) : "")));
   state.es = source;
   source.addEventListener("hello", (event) => {
     if (state.es !== source) return;
@@ -2342,7 +2557,7 @@ async function resumeConnectionsIfNeeded() {
     let opened = false;
     try {
       flushDraftSave();
-      await newSession({ resetComposer: true });
+      await newSession();
       opened = true;
     } catch { /* fall through to regular reconnect */ }
     finally { state.pwaResetting = false; }
@@ -2377,6 +2592,7 @@ function scheduleStatusRetry() {
     if (document.visibilityState === "hidden") { state.statusNeedsResume = true; return; }
     if (state.authModalOpen) return;
     state.statusRetryCount += 1;
+    if (state.workspaceLocked) void refreshSessions();
     connectSessionEvents();
   }, delay);
 }
@@ -2385,7 +2601,7 @@ function connectSessionEvents() {
   if (state.statusRetryTimer) { clearTimeout(state.statusRetryTimer); state.statusRetryTimer = 0; }
   if (state.statusEs) { state.statusEs.close(); state.statusEs = null; }
   state.statusNeedsResume = false;
-  const source = new EventSource("/api/session-events");
+  const source = new EventSource(state.workspaceLocked ? scopedUrl("/api/session-events") : "/api/session-events");
   state.statusEs = source;
   source.onopen = () => { if (state.statusEs !== source) return; resetStatusRetry(); };
   source.addEventListener("pi", (event) => {
@@ -2769,15 +2985,15 @@ async function visitTask({ sessionId, file, workspace }) {
   if (!el.searchPanel.hidden) setSessionSearchOpen(false);
   if (el.app.classList.contains("sidebar-open")) closeMobileSidebar();
   const key = "s:" + sessionId;
-  if (state.key === key) {
+  const sameWorkspace = !workspace || !state.workspace || workspace === state.workspace;
+  if (state.key === key && sameWorkspace && (!file || !state.file || file === state.file)) {
     if (state.pwaResetting) state.sessionEpoch += 1;
     scrollBottom(true);
     return markSeen();
   }
   const target = file || sessionFileForKey(key);
   if (!target) return toast("找不到这条会话", "error");
-  if (workspace && workspace !== state.workspace) return switchToWorkspace(workspace, target);
-  try { await openSession(target); }
+  try { await openSession(target, { workspace: workspace || sessionWorkspace(target) }); }
   catch (err) { toast("打开会话失败：" + err.message, "error"); }
 }
 
@@ -2852,7 +3068,7 @@ function notifyTaskCompleted({ sessionId, turnId, status, workspace, file, name 
   const session = state.sessions.find((s) => s.id === sessionId);
   const target = { sessionId, workspace: workspace || session?.cwd || state.workspace, file: file || sessionFileForKey("s:" + sessionId) };
   const failed = status === "failed";
-  const label = (failed ? "任务失败" : "任务完成") + " · " + (basename(target.workspace) || "无项目");
+  const label = (failed ? "任务失败" : "任务完成") + " · " + (target.workspace ? workspaceLabel(target.workspace) : "无项目");
   // 标题未生成时，只有页内横幅可以用首条消息作预览。
   const named = (name || (current && state.sessionName) || session?.name || "").trim();
   const preview = (named || session?.title || (current && sessionTitle()) || "新对话").replace(/\s+/g, " ").trim().slice(0, 110);
@@ -2902,18 +3118,22 @@ async function refreshSessions() {
   if (state.statusRefreshTimer) { clearTimeout(state.statusRefreshTimer); state.statusRefreshTimer = 0; }
   const seq = nextSessionsSeq();
   try {
-    const data = await api("/api/sessions", { limit: state.sessionsLimit, include: state.file ? [state.file] : [] });
+    const request = { limit: state.sessionsLimit, include: state.file ? [state.file] : [] };
+    if (state.workspaceGroups) Object.assign(request, { scope: "all", expanded: [...state.fullGroups] });
+    const data = await api("/api/sessions", request);
     if (seq < state.sessionsAppliedSeq || (data.workspace && data.workspace !== state.workspace)) return;
     state.sessionsAppliedSeq = seq;
     state.sessions = applySessionList(data.sessions || []);
-    state.sessionGroups = data.sessionGroups;
+    if (state.workspaceGroups && Array.isArray(data.workspaceGroups)) state.workspaceGroups = data.workspaceGroups;
+    state.sessionGroups = state.workspaceGroups ? null : data.sessionGroups;
     state.sessionsHasMore = Boolean(data.hasMore);
     if (state.file && !state.sessionNames.has(state.file)) {
       const active = state.sessions.find((s) => s.file === state.file);
       if (active) { state.sessionName = active.name || ""; updateHeader(); }
     }
     renderSessions();
-  } catch { /* ignore */ }
+    return true;
+  } catch { return false; }
 }
 
 /* ------------------------------------------------------------------ */
@@ -3261,12 +3481,13 @@ const cancelQueuedItem = (item) => mutateQueuedItem(item, false);
 
 async function sendMessage() {
   if (state.needsWorkspace) return openWorkspacePicker();
+  if (state.opening || state.switching) return toast("正在切换会话，请稍后再发送");
   if (!(await ensureLiveSession())) return;
   if (state.pendingEdit) return commitPendingEdit();
   const typedText = el.input.value, text = typedText.trim();
   if (!text && !state.attachments.length) return;
   const startedFromNew = !state.key;
-  if (!state.key) { try { await newSession(); } catch (e) { return toast("创建会话失败：" + e.message, "error"); } }
+  if (!state.key) { try { if (!await newSession()) return; } catch (e) { return toast("创建会话失败：" + e.message, "error"); } }
   const restoreTyped = () => { if (startedFromNew && !el.input.value && typedText) { el.input.value = typedText; autosize(); updateSendState(); } };
   const pending = state.attachments.slice();
   if (pending.some((i) => i.kind === "file" && i.status !== "ready")) { restoreTyped(); return toast("还有文件正在上传或失败，请处理后再发送", "error"); }
@@ -3278,7 +3499,8 @@ async function sendMessage() {
   if (state.streaming) body.behavior = "followUp";
   if (requestTooLarge(body)) { restoreTyped(); return toast(requestTooLargeMessage(body), "error"); }
 
-  const sendKey = state.key, sendFile = state.file, sendEpoch = state.sessionEpoch, prevAtts = state.attachments.slice();
+  const sendWorkspace = state.workspace, sendDraft = currentDraftFile();
+  const sendKey = state.key, sendEpoch = state.sessionEpoch, prevAtts = state.attachments.slice();
   el.input.value = ""; autosize(); state.attachments = []; renderAttachments(); updateSendState(); closeSlash();
   const imgCopies = images.map((i) => ({ type: "image", data: i.data, mimeType: i.mimeType }));
   const queued = state.streaming ? addLocalQueued(outgoing, imgCopies) : null;
@@ -3287,15 +3509,15 @@ async function sendMessage() {
     const req = api("/api/chat", body);
     if (queued) queued.pending = req;
     const data = await req;
-    clearDraftFor(sendFile);
-    if (startedFromNew) clearDraftFor(null);
+    clearDraftFor(sendDraft, sendWorkspace);
+    if (startedFromNew && sendDraft) clearDraftFor(null, sendWorkspace);
     if (queued && data?.disposition && data.disposition !== "queued" && state.sessionEpoch === sendEpoch) removeLocalQueued(queued);
   } catch (e) {
     if (state.sessionEpoch === sendEpoch && state.key === sendKey) {
       if (queued) removeLocalQueued(queued);
       if (optimistic) removeOptimistic(optimistic);
       el.input.value = typedText; state.attachments = prevAtts; renderAttachments(); autosize(); updateSendState(); saveDraftNow();
-      if (startedFromNew && state.file) clearDraftFor(null);
+      if (startedFromNew && sendDraft) clearDraftFor(null, sendWorkspace);
     }
     toast("发送失败：" + e.message, "error");
   }
@@ -3346,7 +3568,7 @@ function addFiles(files) {
   const room = 6 - state.attachments.length;
   if (room <= 0) return toast("一次最多添加 6 个附件", "error");
   if (list.length > room) toast("一次最多添加 6 个附件，已忽略多出的文件", "error");
-  const epoch = state.sessionEpoch;
+  const attachments = state.attachments;
   for (const file of list.slice(0, room)) {
     if (isInlineImageFile(file)) {
       if (file.size > 8 * 1024 * 1024) { toast("图片过大（上限 8MB）：" + file.name, "error"); continue; }
@@ -3354,11 +3576,12 @@ function addFiles(files) {
       state.attachments.push(slot);
       const reader = new FileReader();
       reader.onload = () => {
-        if (state.sessionEpoch !== epoch || !state.attachments.includes(slot)) return;
+        if (!attachments.includes(slot)) return;
         const url = String(reader.result || ""), comma = url.indexOf(",");
-        slot.data = comma >= 0 ? url.slice(comma + 1) : url; slot.url = url; renderAttachments();
+        slot.data = comma >= 0 ? url.slice(comma + 1) : url; slot.url = url;
+        if (state.attachments.includes(slot)) renderAttachments();
       };
-      reader.onerror = () => { const i = state.attachments.indexOf(slot); if (i >= 0) state.attachments.splice(i, 1); renderAttachments(); };
+      reader.onerror = () => { const i = attachments.indexOf(slot); if (i >= 0) attachments.splice(i, 1); renderAttachments(); };
       reader.readAsDataURL(file);
       continue;
     }
@@ -3372,7 +3595,7 @@ async function uploadWorkspaceFile(file, item) {
   const ctrl = new AbortController();
   item.abort = ctrl;
   try {
-    const res = await fetch("/api/upload", { method: "POST", headers: { "content-type": "application/octet-stream", "x-filename": encodeURIComponent(file.name || "file") }, body: file, signal: ctrl.signal });
+    const res = await fetch(scopedUrl("/api/upload"), { method: "POST", headers: { "content-type": "application/octet-stream", "x-filename": encodeURIComponent(file.name || "file") }, body: file, signal: ctrl.signal });
     const data = await res.json().catch(() => ({}));
     if (item.abort !== ctrl) return;
     if (!res.ok) throw new Error(data.error || "上传失败");
@@ -3633,7 +3856,7 @@ function filenameFromDisposition(h) {
 async function exportSession(file, format) {
   if (!file) return toast("当前没有可导出的会话", "error");
   try {
-    const res = await fetch(`/api/session/export?file=${encodeURIComponent(file)}&format=${encodeURIComponent(format || "md")}`);
+    const res = await fetch(scopedUrl(`/api/session/export?file=${encodeURIComponent(file)}&format=${encodeURIComponent(format || "md")}`, sessionWorkspace(file)));
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "HTTP " + res.status);
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement("a");
@@ -3675,7 +3898,7 @@ function bindSessionDrag() {
     if (to < 0) return null;
     if (drag.file) return data.byFile[drag.file] === id ? null : { action: "move", id, file: drag.file };
     const from = data.groups.findIndex((g) => g.id === drag.groupId);
-    if (from < 0 || from === to) return null;
+    if (from < 0 || from === to || id === defaultFolder() || drag.groupId === defaultFolder()) return null;
     // 拖到目标组的位置，向上拖插在它前面，向下拖插在它后面。
     return { action: "reorder", id: drag.groupId, targetId: id, position: from < to ? "after" : "before" };
   };
@@ -3807,6 +4030,7 @@ async function saveSessionGroup(change, modal) {
     if (modal && el.modalLayer.contains(modal.card)) modal.close();
     if (change.action === "create" || change.action === "move") state.collapsedGroups.delete(id);
     if (change.action === "delete") {
+      if (id === defaultFolder()) store.set("piwebui.defaultFolder:" + workspace, "");
       state.collapsedGroups.delete(id);
       state.fullGroups.delete(id);
     }
@@ -3820,8 +4044,8 @@ async function saveSessionGroup(change, modal) {
     if (change.file) {
       const s = sessionByFile(change.file);
       const note = s?.archived ? "，取消归档后显示" : s?.pinned ? "，取消置顶后显示" : "";
-      toast(id ? "已移至分组" + note : "已移出分组");
-    } else toast({ create: "已新建分组", rename: "已重命名分组", delete: "已删除分组，会话已保留" }[change.action]);
+      toast(id ? "已移至文件夹" + note : "已移出文件夹");
+    } else toast({ create: "已新建文件夹", rename: "已重命名文件夹", delete: "已删除文件夹，会话已保留" }[change.action]);
   } catch (e) {
     const error = modal?.card.querySelector(".group-error");
     if (error && el.modalLayer.contains(modal.card)) error.textContent = e.message;
@@ -3834,11 +4058,11 @@ async function saveSessionGroup(change, modal) {
 
 function editSessionGroup(group = null, file) {
   const modal = openModal({
-    title: group ? "重命名分组" : file ? "新建分组并移入会话" : "新建分组",
-    body: `<input class="field" aria-label="分组名称" placeholder="分组名称" maxlength="40" autocomplete="off" value="${escapeHtml(group?.name || "")}"><div class="group-error" role="alert"></div>`,
+    title: group ? "重命名文件夹" : file ? "新建文件夹并移入会话" : "新建文件夹",
+    body: `<input class="field" aria-label="文件夹名称" placeholder="文件夹名称" maxlength="40" autocomplete="off" value="${escapeHtml(group?.name || "")}"><div class="group-error" role="alert"></div>`,
     actions: [{ label: "取消" }, { label: group ? "保存" : "创建", kind: "primary", onClick: () => {
       const name = input.value.trim();
-      if (!name) { modal.card.querySelector(".group-error").textContent = "请输入分组名称"; input.focus(); return false; }
+      if (!name) { modal.card.querySelector(".group-error").textContent = "请输入文件夹名称"; input.focus(); return false; }
       if (name === group?.name) return;
       void saveSessionGroup(group ? { action: "rename", id: group.id, name } : { action: "create", name, file }, modal);
       return false;
@@ -3855,12 +4079,19 @@ function openGroupMenu(anchor, id) {
   const group = state.sessionGroups?.groups.find((g) => g.id === id);
   if (!group) return;
   openMenu(anchor, [
-    { label: "重命名分组", icon: "edit", onClick: () => editSessionGroup(group) },
-    { label: "删除分组", icon: "trash", danger: true, onClick: () => {
+    state.workspaceLocked && { label: id === defaultFolder() ? "取消本机默认" : "设为本机默认", icon: "star", onClick: () => {
+      const next = id === defaultFolder() ? "" : id;
+      store.set("piwebui.defaultFolder:" + state.workspace, next);
+      if (next) { state.collapsedGroups.delete(next); saveGroupView(); }
+      renderSessions();
+      toast(next ? "本机在这个工作区新建的会话将放入「" + group.name + "」" : "已取消本机默认文件夹");
+    } },
+    { label: "重命名文件夹", icon: "edit", onClick: () => editSessionGroup(group) },
+    { label: "删除文件夹", icon: "trash", danger: true, onClick: () => {
       const modal = openModal({
-        title: "删除分组",
+        title: "删除文件夹",
         body: `<p>删除「${escapeHtml(group.name)}」后，所有会话都会保留。置顶和归档状态不变。</p><div class="group-error" role="alert"></div>`,
-        actions: [{ label: "取消" }, { label: "删除分组", kind: "danger", onClick: () => {
+        actions: [{ label: "取消" }, { label: "删除文件夹", kind: "danger", onClick: () => {
           void saveSessionGroup({ action: "delete", id }, modal);
           return false;
         } }],
@@ -3874,14 +4105,14 @@ function openMoveMenu(anchor, file) {
   if (!groups.length) return editSessionGroup(null, file);
   const current = byFile[file];
   openMenu(anchor, [
-    { label: "移至分组", labelOnly: true },
+    { label: "移至文件夹", labelOnly: true },
     ...groups.map((g) => ({
       label: g.name, icon: "folder", active: g.id === current,
       onClick: () => { if (g.id !== current) void saveSessionGroup({ action: "move", id: g.id, file }); },
     })),
     { sep: true },
-    { label: "新建分组", icon: "folder-plus", onClick: () => editSessionGroup(null, file) },
-    current && { label: "移出分组", icon: "x", onClick: () => saveSessionGroup({ action: "move", id: null, file }) },
+    { label: "新建文件夹", icon: "folder-plus", onClick: () => editSessionGroup(null, file) },
+    current && { label: "移出文件夹", icon: "x", onClick: () => saveSessionGroup({ action: "move", id: null, file }) },
   ], { align: "left", className: "group-menu" }).querySelector(".menu-item")?.focus();
 }
 
@@ -3891,7 +4122,7 @@ function openSessionMenu(anchor, file) {
   const groups = state.sessionGroups;
   openMenu(anchor, [
     { label: "重命名", icon: "edit", onClick: () => renameSession(s) },
-    groups && !groups.error && { label: "移至分组", icon: "folder", sub: groups.groups.find((g) => g.id === groups.byFile[file])?.name, onClick: () => openMoveMenu(anchor, file) },
+    groups && !groups.error && { label: "移至文件夹", icon: "folder", sub: groups.groups.find((g) => g.id === groups.byFile[file])?.name, onClick: () => openMoveMenu(anchor, file) },
     { label: "复制会话 ID", icon: "copy", onClick: () => copySessionId("s:" + s.id) },
     { sep: true },
     { label: "导出为 Markdown", icon: "file", onClick: () => exportSession(file, "md") },
@@ -3905,11 +4136,22 @@ function openSessionMenu(anchor, file) {
 
 async function setSessionFlag(endpoint, body, msg) {
   if (!body.file) return;
-  try { await api(endpoint, body); toast(msg); await refreshSessions(); } catch (e) { toast("操作失败：" + e.message, "error"); }
+  try {
+    await api(endpoint, body, { workspace: sessionWorkspace(body.file) });
+    const hit = state.search.results?.find((item) => item.file === body.file);
+    if (hit) {
+      Object.assign(hit, body);
+      if (body.archived) hit.pinned = false;
+      if (body.pinned) hit.archived = false;
+    }
+    toast(msg);
+    await refreshSessions();
+    return true;
+  } catch (e) { toast("操作失败：" + e.message, "error"); return false; }
 }
 
 function deleteSession(file) {
-  const s = state.sessions.find((i) => i.file === file);
+  const s = sessionByFile(file);
   openModal({
     title: "删除会话",
     body: `<p>「${escapeHtml(s ? s.name || s.title : "这个会话")}」的会话文件会被永久删除，无法恢复。</p>`,
@@ -3917,8 +4159,10 @@ function deleteSession(file) {
       { label: "取消" },
       { label: "删除", kind: "danger", onClick: async () => {
         try {
-          await api("/api/session/delete", { file }); toast("会话已删除");
-          if (state.file === file) await newSession({ resetComposer: true });
+          await api("/api/session/delete", { file }, { workspace: sessionWorkspace(file) });
+          if (state.search.results) state.search.results = state.search.results.filter((item) => item.file !== file);
+          toast("会话已删除");
+          if (state.file === file) await newSession();
           else await refreshSessions();
         } catch (e) { toast("删除失败：" + e.message, "error"); }
       } },
@@ -4062,6 +4306,9 @@ function mountInlineVideo(btn) {
 async function hydrateAssistantVideos(msgNode) {
   if (!msgNode?.classList?.contains("assistant")) return;
   if (msgNode.querySelector(".markdown.is-streaming")) return;
+  for (const link of msgNode.querySelectorAll("a.ws-file[data-ws-file]")) {
+    link.href = fileApiUrl(link.getAttribute("data-ws-file"), "download");
+  }
   const paths = extractAssistantVideoPaths(msgNode);
   const sig = paths.join("\0");
   if (msgNode.__videoSig === sig) return;
@@ -4120,12 +4367,14 @@ async function hydrateAssistantVideos(msgNode) {
 
 async function openWorkspaceFile(path) {
   if (!path) return;
+  const epoch = state.sessionEpoch;
   let meta, modalVideo = null;
   try {
     const res = await fetch(fileApiUrl(path, "meta"));
     meta = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(meta.error || "无法打开文件");
   } catch (e) { return toast("打不开这个文件：" + e.message, "error"); }
+  if (epoch !== state.sessionEpoch) return;
   const dlHref = fileApiUrl(path, "download"), isWeb = /\.(html?|svg)$/i.test(meta.name || basename(path));
   let body = meta.note && !isWeb ? `<p class="file-preview-note">${escapeHtml(meta.note)}</p>` : "", webText = null;
   if (meta.preview === "image") {
@@ -4146,6 +4395,7 @@ async function openWorkspaceFile(path) {
     } catch (e) { return toast("预览失败：" + e.message, "error"); }
   } else if (!meta.note) body += '<p class="file-preview-note">此格式不在本界面预览，请下载后用本机应用打开。</p>';
 
+  if (epoch !== state.sessionEpoch) return;
   const handle = openModal({
     title: (meta.name || basename(path)) + (meta.size != null ? " · " + formatSize(meta.size) : ""),
     body: `<div class="file-preview">${body}</div>`,
@@ -4212,25 +4462,27 @@ function closeEventStreams() {
   state.statusRetryCount = 0;
 }
 
-function openAuthModal({ onAuthenticated, disabled = false } = {}) {
+function openAuthModal({ onAuthenticated, disabled = false, team = state.workspaceLocked } = {}) {
   if (state.authModalOpen) return;
   clearTaskBanners();
   if (el.notificationDialog.open) el.notificationDialog.close();
   state.authModalOpen = true;
   let submitting = false;
+  const passwordLabel = team ? "团队密码" : "访问密码";
+  if (team) document.title = "团队空间 · Easy Pi";
   const hint = disabled
-    ? "主人尚未启用访客访问，请稍后再试或联系主人重新启用。"
-    : "此服务已启用访问密码保护，请输入密码后继续。";
+    ? "管理员已暂停团队登录，请联系管理员。"
+    : team ? "请输入管理员提供的团队密码，进入团队空间。" : "此服务已启用访问密码保护，请输入密码后继续。";
   const modal = openModal({
-    title: "输入访问密码", className: "modal-auth", locked: true,
-    body: `<p class="auth-hint">${hint}</p><input class="field" id="authPasswordInput" type="password" autocomplete="current-password" placeholder="访问密码"><div class="auth-error" id="authError" hidden></div>`,
+    title: team ? "团队登录" : "输入访问密码", className: "modal-auth", locked: true,
+    body: `<p class="auth-hint">${hint}</p><input class="field" id="authPasswordInput" type="password" autocomplete="current-password" placeholder="${passwordLabel}"><div class="auth-error" id="authError" hidden></div>`,
     actions: [{ label: "登录", kind: "primary", onClick: () => { void submit(); return false; } }],
     onClose: () => { state.authModalOpen = false; },
   });
   const input = modal.card.querySelector("#authPasswordInput"), errBox = modal.card.querySelector("#authError"), btn = modal.card.querySelector(".btn.primary");
   async function submit() {
     if (submitting) return;
-    if (!input.value) { errBox.textContent = "请输入访问密码"; errBox.hidden = false; input.focus(); return; }
+    if (!input.value) { errBox.textContent = "请输入" + passwordLabel; errBox.hidden = false; input.focus(); return; }
     submitting = true; errBox.hidden = true; btn.disabled = true; btn.textContent = "登录中…";
     try {
       await api("/api/auth/login", { password: input.value }, { skipAuthPrompt: true });
@@ -4291,7 +4543,7 @@ async function saveName(name, key, current) {
   const wasCurrent = Boolean(current) && state.key === key, file = wasCurrent ? state.file : sessionFileForKey(key);
   if (wasCurrent && state.dormant && !(await ensureLiveSession())) return;
   try {
-    await api("/api/rename", { key, name });
+    await api("/api/rename", { key, name }, { workspace: sessionWorkspace(file) });
     const value = rememberSessionName(file, name);
     if (wasCurrent && state.key === key) { state.sessionName = value; updateHeader(); }
     renderSessions(); refreshSessions(); toast("已重命名");
@@ -4405,17 +4657,53 @@ function applySkin(id) {
   syncThemeColor();
 }
 
+function openArchiveModal() {
+  const modal = openModal({
+    title: "已归档", className: "archive-modal",
+    body: '<div class="archive-list"></div>', actions: [{ label: "关闭" }],
+  });
+  const list = modal.card.querySelector(".archive-list");
+  function paint() {
+    list.innerHTML = state.sessions.filter((s) => s.archived).map((s) => {
+      const file = escapeHtml(s.file), label = escapeHtml(s.name || s.title || "未命名会话");
+      return `<div class="archive-row"><button class="archive-open" type="button" data-archive-open="${file}" title="${label}"><b>${label}</b>${workspaceCaption(s.cwd)}</button>` +
+        `<span class="archive-time">${escapeHtml(relativeTime(s.updatedAt))}</span><button class="tpl-op" type="button" data-archive-restore="${file}" aria-label="取消归档 · ${label}">取消归档</button></div>`;
+    }).join("") || '<p class="tpl-empty">还没有归档的会话</p>';
+  }
+  paint();
+  list.addEventListener("click", async (event) => {
+    const open = event.target.closest("[data-archive-open]");
+    if (open) {
+      modal.close();
+      try {
+        await openSession(open.getAttribute("data-archive-open"));
+        if (window.innerWidth <= 900) closeMobileSidebar();
+      } catch (e) { toast("打开会话失败：" + e.message, "error"); }
+      return;
+    }
+    const restore = event.target.closest("[data-archive-restore]");
+    if (!restore) return;
+    restore.disabled = true;
+    const file = restore.getAttribute("data-archive-restore");
+    if (await setSessionFlag("/api/archive", { file, archived: false }, "已取消归档")) paint();
+    restore.disabled = false;
+  });
+}
+
 function openSettingsMenu(anchor) {
   if (!el.menuLayer.hidden && state.menuAnchor === anchor) return closeMenu();
   const mode = themePreference(document.documentElement.dataset.mode);
   openMenu(anchor, [
+    state.workspaceGroups && { label: "已归档", icon: "archive", onClick: openArchiveModal },
+    state.guestWorkspacesEnabled && { label: "团队管理", icon: "folder", onClick: openGuestWorkspacesModal },
+    (state.workspaceGroups || state.guestWorkspacesEnabled) && { sep: true },
     { labelOnly: true, label: "明暗", icon: mode === "light" ? "sun" : mode === "dark" ? "moon" : "monitor" },
     ...["light", "dark", "system"].map((m) => ({ label: THEME_LABELS[m], active: mode === m, onClick: () => applyTheme(m) })),
     { sep: true },
     { labelOnly: true, label: "皮肤", icon: "shirt" },
     ...SKINS.map((s) => ({ label: s.label, active: currentSkin() === s.id, onClick: () => applySkin(s.id) })),
     ...(state.authEnabled ? [{ sep: true }, { label: "退出登录", danger: true, onClick: () => void logoutAuth() }] : []),
-  ], { align: "right", className: "settings-menu" });
+  ], { align: anchor === el.sidebarTools ? "left" : "right", preferUp: anchor === el.sidebarTools, className: "settings-menu" });
 }
 
 const sidebarVisible = () => window.innerWidth <= 900 ? el.app.classList.contains("sidebar-open") : !el.app.classList.contains("sidebar-hidden");
@@ -4566,54 +4854,84 @@ function openTemplateManager() {
 }
 
 function guestAccessStatusLabel(access) {
-  if (!access) return "";
-  if (access.disabled) return "访客登录未启用";
-  if (!access.configured) return "访客登录已启用（默认密码）";
-  return "访客登录已启用";
+  if (access.disabled) return "团队登录已暂停";
+  return access.configured ? "团队密码已设置" : "沿用启动密码";
 }
 
-function guestWorkspaceRowsHtml(items) {
-  return (Array.isArray(items) ? items : []).map((item) => {
-    const p = String(item?.path || "");
-    const name = item?.name || basename(p) || p;
-    const bad = item?.valid === false;
-    return `<div class="tpl-row"><div class="tpl-main"><b>${escapeHtml(name)}</b>${bad ? ' <span class="tpl-scope guest-bad" title="' + escapeHtml(item?.error || "") + '">目录不存在</span>' : ""}<p class="guest-ws-path">${escapeHtml(p)}</p></div>` +
-      `<button type="button" class="tpl-op danger" data-guest-remove="${escapeHtml(p)}">移除</button></div>`;
-  }).join("");
+function guestWorkspaceRowsHtml(data) {
+  if (data.error) return `<p class="auth-error">${escapeHtml(data.error)}</p>`;
+  return (data.items || []).map((item) => {
+    const path = escapeHtml(item.path), name = escapeHtml(item.name || basename(item.path) || item.path);
+    const isDefault = item.valid && item.path === data.defaultWorkspace;
+    const badge = !item.valid ? ` <span class="tpl-scope guest-bad" title="${escapeHtml(item.error || "")}">目录不可用</span>`
+      : isDefault ? ' <span class="tpl-scope">默认</span>' : "";
+    return `<div class="tpl-row team-workspace"><div class="tpl-main"><b>${name}</b>${badge}<p class="guest-ws-path">${path}</p></div><div class="team-controls">` +
+      (item.valid && !isDefault ? `<button type="button" class="tpl-op" data-team-action="default" data-path="${path}">设为默认</button>` : "") +
+      `<button type="button" class="tpl-op" data-team-action="rename" data-path="${path}">改名</button>` +
+      `<button type="button" class="tpl-op danger" data-team-action="remove" data-path="${path}">移除</button></div></div>`;
+  }).join("") || '<p class="tpl-empty">还没有分配团队工作区。</p>';
+}
+
+function editTeamWorkspace(item, action) {
+  const remove = action === "remove";
+  const modal = openModal({
+    title: remove ? "移除团队工作区" : action === "add" ? "添加团队工作区" : "工作区显示名称",
+    body: (remove ? `<p>移除「${escapeHtml(item.name)}」后，团队成员将无法再从这里进入。文件和会话都会保留。</p>`
+      : `<label class="guest-field">团队成员看到的名称<input type="text" class="field" maxlength="80" value="${escapeHtml(item.name)}" autocomplete="off"></label>`) +
+      `<p class="guest-ws-path">${escapeHtml(item.path)}</p><div class="group-error" role="alert"></div>`,
+    actions: [{ label: "返回", onClick: () => { modal.close(); void openGuestWorkspacesModal(); return false; } },
+      { label: remove ? "移除" : "保存", kind: remove ? "danger" : "primary", onClick: () => { void save(); return false; } }],
+  });
+  const input = modal.card.querySelector(".field"), button = modal.card.querySelector(remove ? ".btn.danger" : ".btn.primary");
+  async function save() {
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const name = input?.value.trim();
+      if (!remove && !name) throw new Error("请输入工作区名称");
+      const result = await api("/api/guest-workspaces", { action, path: item.path, name });
+      toast(result.alreadyExists ? "该目录已在团队空间中" : remove ? "已移除团队工作区" : "已保存团队工作区");
+      if (modal.card.isConnected) { modal.close(); void openGuestWorkspacesModal(); }
+    } catch (e) {
+      modal.card.querySelector(".group-error").textContent = e.message;
+      button.disabled = false;
+    }
+  }
+  input?.focus(); input?.select();
+  input?.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void save(); } });
 }
 
 async function openGuestSettingsModal(back) {
   let initial;
-  try { initial = await api("/api/guest-settings"); } catch (e) { return toast("读取访客密码设置失败：" + e.message, "error"); }
+  try { initial = await api("/api/guest-settings"); } catch (e) { return toast("读取团队密码设置失败：" + e.message, "error"); }
 
   function show(access) {
     const disabled = Boolean(access?.disabled);
     const configured = Boolean(access?.configured);
     const port = Number.isInteger(access?.port) && access.port > 0 ? access.port : null;
-    const title = port ? "访客密码与地址" : "访客密码";
+    const title = port ? "团队密码与地址" : "团队密码";
     const statusHtml = disabled
-      ? "<p><strong>未启用</strong> · 当前已暂停所有访客登录，设置新密码后会重新启用访客访问。</p>"
-      : configured
-        ? "<p><strong>已启用</strong> · 访客可以在已分配的目录中读写文件和执行任务，看不到你的会话。</p>"
-        : "<p><strong>使用默认密码</strong> · 当前沿用访客服务的启动密码。设置新密码后会立即生效并使旧登录失效。</p>";
+      ? "<p>团队登录已暂停。保存新密码后可恢复登录。</p>"
+      : configured ? "<p>团队密码已设置。更换密码后，所有成员都需要重新登录。</p>"
+        : "<p>当前沿用团队服务的启动密码。设置新密码会使旧登录失效。</p>";
     const addressHtml = port
-      ? '<div class="guest-address"><input class="field" id="guestAddressInput" readonly aria-label="访客地址" autocomplete="off" spellcheck="false"><button type="button" class="btn" id="guestAddressCopy">复制地址</button></div>'
+      ? '<div class="guest-address"><input class="field" id="guestAddressInput" readonly aria-label="团队地址" autocomplete="off" spellcheck="false"><button type="button" class="btn" id="guestAddressCopy">复制地址</button></div>'
       : "";
     let busy = false;
     const actions = [];
     if (!disabled) {
-      actions.push({ label: "撤销访问", kind: "danger", onClick: () => { void disableAccess(); return false; } });
+      actions.push({ label: "暂停登录", kind: "danger", onClick: () => { void disableAccess(); return false; } });
     }
     actions.push({ label: "返回", onClick: () => { modal.close(); back?.(); return false; } });
-    actions.push({ label: disabled ? "设置密码并启用" : "更换密码", kind: "primary", onClick: () => { void submit(); return false; } });
+    actions.push({ label: disabled ? "设置密码并恢复登录" : "更换密码", kind: "primary", onClick: () => { void submit(); return false; } });
 
     const modal = openModal({
       title,
       className: "guest-settings",
       body: statusHtml + addressHtml +
-        '<p class="guest-hint">访客密码独立于你的登录密码，长期有效，直到你更换密码或撤销访问。更换密码或撤销访问后，已登录的访客需重新验证，访客聊天记录仍会保留。</p>' +
-        `<label class="guest-field">${disabled ? "访客密码" : "新访客密码"}<input type="password" class="field" id="guestPassFirst" placeholder="1 至 128 个字符" autocomplete="new-password"></label>` +
-        '<label class="guest-field">再次输入访客密码<input type="password" class="field" id="guestPassSecond" autocomplete="new-password"></label>' +
+        '<p class="guest-hint">团队密码独立于管理员密码。更换密码或暂停登录都会保留聊天记录。团队服务需单独启动。</p>' +
+        `<label class="guest-field">${disabled ? "团队密码" : "新团队密码"}<input type="password" class="field" id="guestPassFirst" placeholder="1 至 128 个字符" autocomplete="new-password"></label>` +
+        '<label class="guest-field">再次输入团队密码<input type="password" class="field" id="guestPassSecond" autocomplete="new-password"></label>' +
         '<div class="auth-error" id="guestSettingsError" hidden></div>',
       actions,
     });
@@ -4658,12 +4976,12 @@ async function openGuestSettingsModal(back) {
       const password = first.value;
       const length = Array.from(password).length;
       if (!password.trim() || length < 1 || length > 128) {
-        showErr("请设置 1 至 128 个字符的访客密码，不能全为空格。");
+        showErr("请设置 1 至 128 个字符的团队密码，不能全为空格。");
         first.focus();
         return;
       }
       if (password !== second.value) {
-        showErr("两次输入的访客密码不一致，请重新核对。");
+        showErr("两次输入的团队密码不一致，请重新核对。");
         second.focus();
         return;
       }
@@ -4677,9 +4995,9 @@ async function openGuestSettingsModal(back) {
         first.value = "";
         second.value = "";
         if (modal.card.isConnected) show(res);
-        toast(disabled ? "已启用访客入口" : "已更换访客密码");
+        toast(disabled ? "已恢复团队登录" : "已更换团队密码");
       } catch (err) {
-        showErr(err.message || "保存访客密码失败");
+        showErr(err.message || "保存团队密码失败");
         if (modal.card.isConnected) {
           saveBtn.disabled = false;
           saveBtn.textContent = prevLabel;
@@ -4692,7 +5010,7 @@ async function openGuestSettingsModal(back) {
 
     async function disableAccess() {
       if (busy) return;
-      if (typeof window.confirm === "function" && !window.confirm("撤销后会中断访客正在进行的任务，保留访客记录和已写入的文件。确认撤销所有访客的访问权限？")) return;
+      if (typeof window.confirm === "function" && !window.confirm("暂停后会中断团队正在进行的任务，保留会话和已写入的文件。确认暂停所有成员的登录？")) return;
       showErr("");
       busy = true;
       saveBtn.disabled = true;
@@ -4702,9 +5020,9 @@ async function openGuestSettingsModal(back) {
       try {
         const res = await api("/api/guest-settings", { action: "disable" });
         if (modal.card.isConnected) show(res);
-        toast("已撤销访客访问权限");
+        toast("已暂停团队登录");
       } catch (err) {
-        showErr(err.message || "撤销访客访问失败");
+        showErr(err.message || "暂停团队登录失败");
         if (modal.card.isConnected) {
           saveBtn.disabled = false;
           if (disableBtn) disableBtn.disabled = false;
@@ -4732,31 +5050,27 @@ async function openGuestSettingsModal(back) {
 
 async function openGuestWorkspacesModal() {
   let data;
-  try { data = await api("/api/guest-workspaces"); } catch (e) { return toast("读取访客目录失败：" + e.message, "error"); }
-  const access = data?.guestAccess || null;
+  try { data = await api("/api/guest-workspaces"); } catch (e) { return toast("读取团队工作区失败：" + e.message, "error"); }
+  const access = data.guestAccess;
   const accessHtml = access
-    ? `<div class="guest-access"><strong>${guestAccessStatusLabel(access)}</strong><button type="button" class="btn" id="guestSettingsBtn">${access.port ? "密码与地址" : "访客密码"}</button></div>`
+    ? `<div class="guest-access"><strong>${guestAccessStatusLabel(access)}</strong><button type="button" class="btn" id="guestSettingsBtn">${access.port ? "密码与地址" : "团队密码"}</button></div>`
     : "";
-  const rows = guestWorkspaceRowsHtml(data?.items) || '<p class="tpl-empty">还没有添加访客可用目录。</p>';
   const modal = openModal({
-    title: "访客可用目录",
-    body: `<div class="tpl-manage">${accessHtml}<p class="guest-hint">所有访客都能在这些目录中读写文件、执行命令，并查看同一目录的访客对话。请只添加不含私密资料的专用目录。</p><div class="tpl-list" id="guestWsList">${rows}</div></div>`,
+    title: "团队管理", className: "team-manage",
+    body: `<div class="tpl-manage">${accessHtml}<p class="guest-hint">团队成员共享同一工作区的会话，也能读写文件和执行命令。请只向可信成员开放。新标签页默认进入指定工作区。</p><div class="tpl-list" id="guestWsList">${guestWorkspaceRowsHtml(data)}</div></div>`,
     actions: [
       { label: "关闭" },
-      { label: "浏览添加目录", kind: "primary", onClick: () => {
+      ...(!data.error ? [{ label: "添加工作区", kind: "primary", onClick: () => {
         modal.close();
+        let path;
         openWorkspaceBrowser(state.workspace || "", {
-          title: "添加访客目录",
-          confirmLabel: "添加到访客目录",
-          onSelect: async (p) => {
-            const res = await api("/api/guest-workspaces", { action: "add", path: p });
-            toast(res?.alreadyExists ? "该目录已在访客目录中" : "已添加到访客目录");
-          },
-          onAfterSelect: () => void openGuestWorkspacesModal(),
+          title: "选择团队工作区", confirmLabel: "下一步",
+          onSelect: (p) => { path = p; },
+          onAfterSelect: () => editTeamWorkspace({ path, name: basename(path) || path }, "add"),
           onCancel: () => void openGuestWorkspacesModal(),
         });
         return false;
-      } },
+      } }] : []),
     ],
   });
   modal.card.querySelector("#guestSettingsBtn")?.addEventListener("click", () => {
@@ -4764,19 +5078,18 @@ async function openGuestWorkspacesModal() {
     void openGuestSettingsModal(() => void openGuestWorkspacesModal());
   });
   modal.card.addEventListener("click", async (e) => {
-    const btn = e.target.closest("[data-guest-remove]");
+    const btn = e.target.closest("[data-team-action]");
     if (!btn) return;
-    const path = btn.getAttribute("data-guest-remove");
+    const action = btn.getAttribute("data-team-action"), path = btn.getAttribute("data-path");
+    const item = data.items.find((i) => i.path === path);
+    if (!item) return;
+    if (action !== "default") { modal.close(); return editTeamWorkspace(item, action); }
     btn.disabled = true;
     try {
-      const res = await api("/api/guest-workspaces", { action: "remove", path });
-      const list = modal.card.querySelector("#guestWsList");
-      if (list) list.innerHTML = guestWorkspaceRowsHtml(res?.items) || '<p class="tpl-empty">还没有添加访客可用目录。</p>';
-      toast("已移除访客目录");
-    } catch (err) {
-      toast("移除访客目录失败：" + err.message, "error");
-      if (document.body.contains(btn)) btn.disabled = false;
-    }
+      data = await api("/api/guest-workspaces", { action, path });
+      modal.card.querySelector("#guestWsList").innerHTML = guestWorkspaceRowsHtml(data);
+      toast("已设为默认工作区 · " + item.name);
+    } catch (err) { toast("设置默认工作区失败：" + err.message, "error"); btn.disabled = false; }
   });
 }
 
@@ -4786,10 +5099,15 @@ async function openGuestWorkspacesModal() {
 
 function bindEvents() {
   initTaskNotifications();
+  window.addEventListener("storage", ({ key }) => {
+    if (state.workspaceGroups && key === PROJECT_VIEW_KEY) state.collapsedGroups = savedPaths(PROJECT_VIEW_KEY);
+    if ((state.workspaceGroups && [PROJECT_VIEW_KEY, REMOVED_KEY].includes(key)) ||
+        (state.workspaceLocked && key === "piwebui.defaultFolder:" + state.workspace)) renderSessions();
+  });
   const startNewChat = () => {
     if (window.innerWidth <= 900 && document.activeElement === el.input) el.input.blur();
     if (window.innerWidth <= 900 && el.app.classList.contains("sidebar-open")) closeMobileSidebar();
-    newSession({ resetComposer: true }).catch((e) => toast("新建失败：" + e.message, "error"));
+    newSession().catch((e) => toast("新建失败：" + e.message, "error"));
   };
   el.newChat.addEventListener("click", startNewChat);
   el.mobileNewChatBtn?.addEventListener("click", startNewChat);
@@ -4797,7 +5115,20 @@ function bindEvents() {
   el.brand.addEventListener("click", (e) => { e.preventDefault(); startNewChat(); });
 
   bindSessionDrag();
-  el.sessionList.addEventListener("click", (e) => {
+  el.sessionList.addEventListener("click", async (e) => {
+    const create = e.target.closest("[data-project-new]");
+    if (create) {
+      const workspace = create.getAttribute("data-project-new");
+      state.collapsedGroups.delete(workspace);
+      saveGroupView();
+      try {
+        await newSession({ workspace });
+        if (window.innerWidth <= 900) closeMobileSidebar();
+      } catch (err) { toast("新建失败：" + err.message, "error"); }
+      return;
+    }
+    const remove = e.target.closest("[data-project-remove]");
+    if (remove) return removeWorkspace(remove.getAttribute("data-project-remove"));
     const loadMore = e.target.closest("[data-load-more]");
     if (loadMore) {
       loadMore.disabled = true; state.sessionsLimit = Math.min(1000, state.sessionsLimit + 80);
@@ -4812,6 +5143,14 @@ function bindEvents() {
       const shrinking = state.fullGroups.delete(id);
       if (!shrinking) state.fullGroups.add(id);
       saveGroupView();
+      if (!shrinking && state.workspaceGroups) {
+        more.disabled = true;
+        if (await refreshSessions() === false) {
+          state.fullGroups.delete(id);
+          toast("读取更早的会话失败，请重试", "error");
+        }
+        more.disabled = false;
+      }
       renderSessions();
       const button = el.sessionList.querySelector(`[data-group-more="${cssEscapeAttr(id)}"]`);
       button?.focus({ preventScroll: true });
@@ -4828,7 +5167,7 @@ function bindEvents() {
       return;
     }
     const pin = e.target.closest("[data-pin-file]");
-    if (pin) { e.stopPropagation(); const f = pin.getAttribute("data-pin-file"), s = state.sessions.find((i) => i.file === f); return void setSessionFlag("/api/pin", { file: f, pinned: !s?.pinned }, s?.pinned ? "已取消置顶" : "已置顶"); }
+    if (pin) { e.stopPropagation(); const f = pin.getAttribute("data-pin-file"), s = sessionByFile(f); return void setSessionFlag("/api/pin", { file: f, pinned: !s?.pinned }, s?.pinned ? "已取消置顶" : "已置顶"); }
     const arc = e.target.closest("[data-archive-file]");
     if (arc) { e.stopPropagation(); return void setSessionFlag("/api/archive", { file: arc.getAttribute("data-archive-file"), archived: true }, "已归档"); }
     const menu = e.target.closest("[data-menu-file]");
@@ -4836,7 +5175,8 @@ function bindEvents() {
     const btn = e.target.closest("[data-file]");
     if (!btn) return;
     const file = btn.getAttribute("data-file");
-    openSession(file).then(() => {
+    openSession(file).then((opened) => {
+      if (!opened) return;
       const hit = (state.search?.results || []).find((i) => i.file === file);
       if (hit) locateSearchHit(hit);
       if (window.innerWidth <= 900) closeMobileSidebar();
@@ -4865,7 +5205,10 @@ function bindEvents() {
   el.menuBtn.addEventListener("click", toggleSidebar);
   el.scrim.addEventListener("click", closeMobileSidebar);
   el.settingsBtn.addEventListener("click", () => openSettingsMenu(el.settingsBtn));
-  el.workspaceChip.addEventListener("click", () => (state.needsWorkspace ? openWorkspacePicker() : openWorkspaceMenu()));
+  el.sidebarTools.addEventListener("click", () => openSettingsMenu(el.sidebarTools));
+  for (const chip of [el.workspaceChip, el.projectChip]) {
+    chip.addEventListener("click", () => (state.needsWorkspace ? openWorkspacePicker() : openWorkspaceMenu()));
+  }
   el.emptyPickBtn.addEventListener("click", openWorkspacePicker);
   el.modelChip.addEventListener("click", () => {
     if (state.menuAnchor === el.modelChip) return closeMenu();
@@ -4926,7 +5269,8 @@ function bindEvents() {
     const img = e.target.closest(".bubble .images img, .tool-images img, .markdown img");
     if (img && !img.closest("a")) {
       const alt = (img.getAttribute("alt") || "").trim();
-      const fullSrc = safeSessionImgUrl(img.getAttribute("data-full-src")) || img.src;
+      const fullUrl = safeSessionImgUrl(img.getAttribute("data-full-src"));
+      const fullSrc = fullUrl ? scopedUrl(fullUrl) : img.src;
       openModal({ title: alt || "图片预览", body: `<div class="image-preview"><img src="${escapeHtml(fullSrc)}" alt="${escapeHtml(alt || "图片预览")}"></div>` }).card.classList.add("modal-image");
       return;
     }
@@ -5026,7 +5370,7 @@ function bindEvents() {
     if (meta && k === "n") {
       e.preventDefault();
       if (!el.searchPanel.hidden) setSessionSearchOpen(false);
-      return void newSession({ resetComposer: true }).catch(() => {});
+      return void newSession().catch(() => {});
     }
     if (meta && k === "b") { e.preventDefault(); return toggleSidebar(); }
     if (meta && k === "f") { e.preventDefault(); return setSessionSearchOpen(true); }
@@ -5244,10 +5588,10 @@ const scheduleSessionPad = () => { if (!padRaf) padRaf = requestAnimationFrame((
 
 const BOOTSTRAP_RETRY_DELAYS = [800, 1600];
 
-async function fetchBootstrap(inc) {
+async function fetchBootstrap(inc, workspace) {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await api("/api/bootstrap" + inc, undefined, { skipAuthPrompt: true });
+      return await api("/api/bootstrap" + inc, undefined, { skipAuthPrompt: true, workspace });
     } catch (e) {
       const retryable = !e?.status || e.status >= 500;
       if (!retryable || attempt >= BOOTSTRAP_RETRY_DELAYS.length) throw e;
@@ -5257,31 +5601,40 @@ async function fetchBootstrap(inc) {
 }
 
 async function loadAppAfterAuth() {
-  const last = store.json("piwebui.last");
+  const tab = parseJson(readSessionFlag(TAB_KEY));
+  let last = tab || store.json("piwebui.last");
   try {
-    const inc = last?.file ? "?include=" + encodeURIComponent(last.file) : "";
-    const boot = await fetchBootstrap(inc);
+    const inc = "?scope=all" + (last?.file ? "&include=" + encodeURIComponent(last.file) : "");
+    const boot = await fetchBootstrap(inc, last?.workspace || "");
+    if (boot.workspaceLocked && tab?.workspace !== boot.workspace) {
+      last = store.json("piwebui.last:" + boot.workspace) || (!last?.workspace ? last : null);
+    }
+    if (last?.workspace && last.workspace !== boot.workspace) last = null;
+    const projects = !boot.workspaceLocked && Array.isArray(boot.workspaceGroups) ? boot.workspaceGroups : null;
     state.bootFailed = false;
     Object.assign(state, {
       workspace: boot.workspace || "", needsWorkspace: Boolean(boot.needsWorkspace), workspaceError: boot.workspaceError || "",
-      workspaceLocked: Boolean(boot.workspaceLocked),
+      workspaceLocked: Boolean(boot.workspaceLocked), workspaceGroups: projects,
+      teamWorkspaces: boot.teamWorkspaces || [], defaultWorkspace: boot.defaultWorkspace || "",
       accessRoots: Array.isArray(boot.accessRoots) ? boot.accessRoots : null,
       allowedWorkspaces: Array.isArray(boot.allowedWorkspaces) ? boot.allowedWorkspaces : [],
-      guestWorkspacesEnabled: Boolean(boot.guestWorkspacesEnabled),
+      guestWorkspacesEnabled: !boot.workspaceLocked && Boolean(boot.guestWorkspacesEnabled),
       canNativePick: Boolean(boot.canNativePick), authEnabled: Boolean(boot.authEnabled),
       piVersion: boot.piVersion || "", sessions: applySessionList(boot.sessions || []), sessionsHasMore: Boolean(boot.hasMore),
-      sessionGroups: boot.sessionGroups,
+      sessionGroups: projects ? null : boot.sessionGroups,
     });
     restoreGroupView();
     if (state.workspace && !state.workspaceLocked) rememberWorkspace(state.workspace);
-    updateWorkspace(); updateWorkspaceGate(); renderSessions(); updateHeader(); connectSessionEvents(); loadTemplates();
-    if (state.needsWorkspace) { renderThread(); if (state.workspaceError) toast(state.workspaceError, "error"); return openWorkspacePicker(); }
+    updateWorkspace(); updateWorkspaceGate(); renderSessions(); updateHeader();
+    if (state.workspaceError) toast(state.workspaceError, "error");
+    if (state.needsWorkspace) { renderThread(); return openWorkspacePicker(); }
+    connectSessionEvents(); loadTemplates();
     const wasAlive = readSessionFlag(PWA_ALIVE_KEY) === "1";
     const lastActiveAt = Number(store.get(PWA_LAST_ACTIVE_KEY, "0")) || 0;
     const stale = lastActiveAt > 0 && (Date.now() - lastActiveAt) >= PWA_STALE_MS;
     writeSessionFlag(PWA_ALIVE_KEY, "1");
     store.set(PWA_LAST_ACTIVE_KEY, String(Date.now()));
-    const existing = last?.file ? (state.sessions.find((s) => s.file === last.file) || (last.id ? state.sessions.find((s) => s.id === last.id) : null)) : null;
+    const existing = last?.file ? state.sessions.find((s) => s.file === last.file && (!s.cwd || s.cwd === state.workspace)) : null;
     if (state.pendingTaskVisit) {
       const target = state.pendingTaskVisit;
       state.pendingTaskVisit = null;
@@ -5291,7 +5644,7 @@ async function loadAppAfterAuth() {
   } catch (e) {
     if (e?.status === 401 && e?.data?.code === "auth_required") {
       state.authEnabled = true; closeEventStreams(); syncConnectionHint("等待登录");
-      return openAuthModal({ disabled: Boolean(e?.data?.disabled), onAuthenticated: () => void loadAppAfterAuth() });
+      return openAuthModal({ team: Boolean(e?.data?.team), disabled: Boolean(e?.data?.disabled), onAuthenticated: () => void loadAppAfterAuth() });
     }
     state.bootFailed = true;
     dispatchTask({ type: "__connection", status: "down" }); syncConnectionHint("后端未连接"); updateWorking();

@@ -228,6 +228,14 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .session-item.active { background: var(--bg-selected); color: var(--text-selected); }
 .session-item.active::before { display: none; }
 .session-item .row { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.session-label { flex: 1; display: flex; flex-direction: column; min-width: 0; gap: 3px; }
+.session-item .session-label .t { flex: none; }
+.workspace-caption {
+  display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 11px; font-weight: 400; line-height: 1.35; color: inherit;
+}
+.workspace-caption svg { width: 12px; height: 12px; margin-right: 4px; vertical-align: -2px; }
+.session-item.active .workspace-caption { color: var(--text-selected-muted); }
 .session-item .t { flex: 1; min-width: 0; font-size: 13.5px; line-height: 1.35; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-item.active .t { color: var(--text-selected); font-weight: 700; }
 .session-item.active .m { color: var(--text-selected-muted); }
@@ -312,6 +320,19 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .session-group-toggle .chev { display: grid; place-items: center; }
 .session-group-toggle .chev svg { width: 12px; height: 12px; }
 .session-group-toggle.open .chev { transform: rotate(90deg); }
+.project-group + .project-group { margin-top: 9px; }
+.project-toggle { text-align: left; gap: 8px; padding-right: 5px; font-size: 13px; font-weight: 500; }
+.project-toggle > svg { width: 16px; height: 16px; flex: none; }
+.project-toggle .group-name { min-width: 0; }
+.project-toggle .group-name small { display: block; font-weight: 400; font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.project-group.is-current .project-toggle:not(:hover) { color: var(--text-1); font-weight: 600; }
+.project-group .project-action { flex: none; }
+.folder-default { display: inline-flex; }
+.folder-default svg { width: 12px; height: 12px; fill: currentColor; }
+@media (hover: hover) and (pointer: fine) and (min-width: 901px) {
+  .project-action { width: 26px; opacity: 0; }
+  .session-group-head:hover .project-action, .session-group-head:focus-within .project-action { opacity: 1; }
+}
 .session-scroll [draggable] { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .session-scroll [draggable="true"] { cursor: grab; }
 .session-scroll .drop-before, .session-scroll .drop-after { position: relative; }
@@ -368,6 +389,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .ws-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; overflow: hidden; }
 .ws-name { font-size: 13px; font-weight: 600; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-caret { margin-left: auto; width: 12px; height: 12px; color: var(--text-4); flex: none; }
+#teamWorkspaceName { font-size: 11px; line-height: 1.4; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workspace:hover #teamWorkspaceName { color: inherit; }
 
 .icon-btn {
   display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--radius);
@@ -792,6 +815,16 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .ctx-warn-action:focus-visible, .ctx-warn-close:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
 .composer-hint { max-width: var(--thread-max); margin: 7px auto 0; display: flex; justify-content: space-between; gap: 12px; padding: 0 8px; font-size: 11px; color: var(--text-4); }
+.composer-hint:has(.composer-workspace:not([hidden])) { display: flex; align-items: center; margin-top: 4px; padding-left: 0; }
+.composer-workspace {
+  display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 45%;
+  padding: 5px 8px; border-radius: var(--radius); font-size: 12px; color: var(--text-3);
+}
+.composer-workspace svg:not(.ws-caret) { width: 15px; height: 15px; flex: none; }
+.composer-workspace .ws-caret { color: inherit; }
+#projectName { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.composer-workspace:hover, .composer-workspace[aria-expanded="true"] { background: var(--bg-hover); color: var(--accent-fg); }
+.composer-workspace:not([hidden]) ~ #hintText { margin-left: auto; }
 .hint-right { text-align: right; }
 .attach-row { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 4px 8px; }
 .pending-edit-bar {
@@ -942,6 +975,22 @@ textarea.field { height: auto; min-height: 110px; padding: 9px 11px; resize: ver
 .guest-field:last-of-type { margin-bottom: 0; }
 .modal.guest-settings .modal-foot { flex-wrap: wrap; }
 .modal.guest-settings .modal-foot .danger { margin-right: auto; }
+.modal.team-manage, .modal.archive-modal { width: min(560px, 100%); }
+.team-manage .tpl-list { max-height: min(42dvh, 360px); }
+.team-workspace { align-items: center; }
+.team-workspace b, .guest-ws-path, .workspace-path { overflow-wrap: anywhere; }
+.team-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.team-controls .tpl-op, .archive-row .tpl-op { min-height: 30px; }
+.archive-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
+.archive-row + .archive-row { border-top: 1px solid var(--border); }
+.archive-open {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px;
+  padding: 7px 9px; text-align: left; color: var(--text-3); border-radius: var(--radius);
+}
+.archive-open b { max-width: 100%; font-size: 13px; color: var(--text-1); font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.archive-open:hover { background: var(--bg-hover); color: var(--accent-fg); }
+.archive-open:hover b { color: inherit; }
+.archive-time { font-size: 11px; color: var(--text-4); white-space: nowrap; }
 
 .recent-list, .ws-menu-list { display: flex; flex-direction: column; gap: 2px; }
 .recent-row { position: relative; }
@@ -965,7 +1014,18 @@ textarea.field { height: auto; min-height: 110px; padding: 9px 11px; resize: ver
 .picker-btn svg { width: 15px; height: 15px; }
 
 .workspace-menu { width: 320px; min-width: 0; max-width: calc(100vw - 16px); }
-.ws-menu-head { padding: 8px 9px 6px; }
+.ws-menu-head { position: relative; padding: 8px 48px 8px 9px; }
+.favorite-project { display: grid; place-items: center; width: 34px; height: 34px; border-radius: var(--radius); color: var(--text-3); }
+.favorite-project[aria-pressed="true"] svg { fill: currentColor; }
+.ws-menu-head .favorite-project { position: absolute; top: 50%; right: 2px; transform: translateY(-50%); }
+.recent-item > span, .ws-menu-name { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.removed-projects { font-size: 12px; color: var(--text-3); }
+.removed-projects summary, .restore-project {
+  padding: 7px 9px; border-radius: var(--radius); cursor: pointer; text-align: left;
+}
+.restore-project { width: 100%; display: flex; gap: 8px; align-items: center; }
+.restore-project span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; }
+.favorite-project:hover, .removed-projects summary:hover, .restore-project:hover { background: var(--bg-hover); color: var(--accent-fg); }
 .ws-menu-name { font-size: 13px; font-weight: 600; color: var(--text-1); }
 .ws-menu-path { margin-top: 2px; font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5; color: var(--text-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ws-menu-hint { padding: 0 9px 8px; font-size: 11px; color: var(--text-4); }
@@ -1739,7 +1799,7 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
 @media (hover: none) {
   .session-action, .recent-remove, .queue-act { opacity: 1; }
   .queue-act { pointer-events: auto; }
-  .session-item { padding-right: 76px; }
+  .session-item, .session-wrap.pinned:not(.running) .session-item { padding-right: 76px; }
   .session-item .m { display: none; }
   .session-wrap.archived .session-item, .session-wrap.search-hit .session-item { padding-right: 28px; }
   .session-wrap.running .session-action { opacity: 0; pointer-events: none; }
@@ -1836,7 +1896,17 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   .composer-right #attachBtn { position: relative; width: 36px; height: 36px; }
   .send { width: 40px; height: 40px; }
   .btn { min-height: 38px; }
-  .guest-access .btn, .guest-address .btn, [data-guest-remove] { min-height: 44px; padding-inline: 10px; }
+  .guest-access .btn, .guest-address .btn, .team-controls .tpl-op, .archive-row .tpl-op { min-height: 44px; padding-inline: 10px; }
+  .team-workspace { align-items: stretch; flex-direction: column; }
+  .team-controls { justify-content: flex-end; }
+  .team-controls .danger { margin-left: auto; }
+  .favorite-project { width: 44px; height: 44px; }
+  .removed-projects summary, .restore-project, .composer-workspace { min-height: 44px; }
+  .removed-projects summary { line-height: 30px; }
+  .composer-workspace { max-width: 70%; font-size: 13px; }
+  .composer-workspace:not([hidden]) ~ #hintText { display: none; }
+  .composer-workspace:not([hidden]) ~ .hint-right { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .composer-hint:has(.composer-workspace:not([hidden])) { margin-top: 0; margin-bottom: -6px; }
   .ctx-warn-close { width: 30px; height: 30px; }
   .session-item { min-height: 44px; }
   .group-create, .session-group-toggle, .group-actions, .group-more { min-height: 44px; font-size: 14px; }
@@ -1869,6 +1939,8 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
 }
 
 @media screen and (max-width: 520px) {
+  .archive-time { display: none; }
+  .project-group .group-items { padding-left: 10px; }
   .working, .turn-status { padding-left: 0; }
   .composer-hint, .queue-hint { display: none; }
   .queue-rail { padding: 7px 8px 8px; }
