@@ -45,11 +45,13 @@ describe("completion notification settings", () => {
     app.bindEvents();
     assert.equal(app.notificationPermissionState(), "default");
     assert.equal(app.notifyEnabled(), false);
-    const { taskNotifications, notificationDialog, notifySystem } = app.el;
-    notificationDialog.showModal = () => { notificationDialog.open = true; };
+    const { sidebarTools, notificationPicker, taskNotifications, notificationOptions, notifySystem } = app.el;
+    sidebarTools.click();
+    assert.ok(app.el.menuLayer.contains(notificationPicker));
     taskNotifications.click();
-    assert.equal(notificationDialog.open, true);
-    assert.equal(calls, 0, "opening the dialog must never call requestPermission");
+    assert.equal(notificationOptions.hidden, false);
+    assert.equal(taskNotifications.getAttribute("aria-expanded"), "true");
+    assert.equal(calls, 0, "opening notification settings must never call requestPermission");
     assert.equal(notifySystem.disabled, false);
     assert.equal(notifySystem.checked, false);
 
@@ -60,6 +62,16 @@ describe("completion notification settings", () => {
     assert.equal(calls, 1, "enabling from default must requestPermission once");
     assert.equal(app.localStorage.getItem("piwebui.notify"), "1");
     assert.equal(app.notifyEnabled(), true);
+    sidebarTools.click();
+    assert.ok(notificationOptions.hidden && notificationPicker.hidden);
+    assert.equal(taskNotifications.getAttribute("aria-expanded"), "false");
+    sidebarTools.click();
+    taskNotifications.click();
+    assert.equal(notifySystem.checked, true);
+    assert.equal(calls, 1);
+    taskNotifications.emit("click", { pointerType: "touch", detail: 1 });
+    assert.ok(notificationOptions.hidden);
+    assert.equal(taskNotifications.getAttribute("aria-expanded"), "false");
 
     // Already granted: toggling off and back on does not call requestPermission again
     await app.setNotifyPref(false);
@@ -69,18 +81,20 @@ describe("completion notification settings", () => {
     assert.equal((JS.match(/Notification\.requestPermission/g) || []).length, 1);
   });
 
-  it("opens the three switches from a hollow bell and reflects support and shared preferences", () => {
+  it("groups the three switches under the notification bell and reflects support and shared preferences", () => {
     const bell = HTML.match(/<button[^>]+id="taskNotifications"[^>]*>[\s\S]*?<\/button>/)?.[0];
     assert.ok(bell);
-    assert.match(bell, /aria-label="任务通知"/);
+    assert.match(bell, /aria-controls="notificationOptions" aria-expanded="false"/);
+    assert.match(bell, />任务通知</);
+    assert.doesNotMatch(HTML, /notificationDialog|closeNotifications/);
     assert.match(bell, /<path class="bell-off" d="m3 3 18 18"/);
     assert.doesNotMatch(bell, /fill\s*(?:=|:)\s*["']?(?:currentColor|#[0-9a-f]{3,8})/i);
     assert.match(HTML, /<symbol id="i-shirt"/);
-    const dialog = HTML.match(/<dialog id="notificationDialog"[\s\S]*?<\/dialog>/)?.[0];
-    assert.ok(dialog);
-    assert.deepEqual(Array.from(dialog.matchAll(/<input id="(\w+)" type="checkbox" role="switch"/g), (m) => m[1]),
+    const options = HTML.match(/<div id="notificationOptions"[^>]* hidden>[\s\S]*?<p id="notifyStatus"[^>]*><\/p>/)?.[0];
+    assert.ok(options);
+    assert.deepEqual(Array.from(options.matchAll(/<input id="(\w+)" type="checkbox" role="switch"/g), (m) => m[1]),
       ["notifyBanner", "notifySound", "notifySystem"]);
-    assert.match(dialog, /id="previewSound">试听/);
+    assert.match(options, /id="previewSound">试听/);
     const app = loadApp();
     app.bindEvents();
     const { notifyBanner, notifySound, previewSound, notifySystem, taskNotifications } = app.el;
@@ -90,14 +104,17 @@ describe("completion notification settings", () => {
     assert.ok(notifySystem.disabled);
     assert.match(app.document.getElementById("notifySystemHint").textContent, /HTTPS/);
     assert.equal(taskNotifications.dataset.enabled, "true");
+    assert.equal(app.el.notifyValue.textContent, "已开启");
     notifyBanner.checked = false;
     notifyBanner.emit("change");
     assert.equal(taskNotifications.dataset.enabled, "false");
+    assert.equal(app.el.notifyValue.textContent, "已关闭");
     assert.equal(app.localStorage.getItem("piwebui.taskBanner"), "0");
     app.localStorage.setItem("piwebui.taskBanner", "1");
     app.window.emit("storage", { key: "piwebui.taskBanner" });
     assert.equal(notifyBanner.checked, true);
     assert.equal(taskNotifications.dataset.enabled, "true");
+    assert.equal(app.el.notifyValue.textContent, "已开启");
   });
 
   it("keeps only three live results, pauses dismissal and opens the selected session", (t) => {

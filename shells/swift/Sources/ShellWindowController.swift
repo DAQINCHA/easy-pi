@@ -192,7 +192,7 @@ final class ShellWindowController: NSObject, NSWindowDelegate, WKNavigationDeleg
           }
 
           function hotRects(collapsed) {
-            var nodes = [document.getElementById('menuBtn'), document.getElementById('sidebarResizer'), document.getElementById('easyPiHostSwitch'), document.getElementById('settingsBtn')];
+            var nodes = [document.getElementById('menuBtn'), document.getElementById('sidebarResizer'), document.getElementById('easyPiHostSwitch')];
             var extras = document.querySelectorAll('.topbar-right button, .topbar-title button');
             for (var j = 0; j < extras.length; j++) if (nodes.indexOf(extras[j]) === -1) nodes.push(extras[j]);
             if (!collapsed) nodes.push(document.querySelector('.sidebar-head .brand'));

@@ -33,7 +33,7 @@ function cssBlock(selector) {
 
 describe("toast position stays over the chat composer", () => {
   it("anchors the stack 16px above the composer, centered in the chat column", () => {
-    const shell = HTML.match(/<div class="composer-shell">[\s\S]*?<div class="composer-hint">/);
+    const shell = HTML.match(/<div class="composer-shell">[\s\S]*?<\/main>/);
     assert.ok(shell, "missing composer-shell");
     // 通知、排队区、输入框都挂在同一个 composer-stack 里，顺序固定。
     const toastsAt = shell[0].indexOf('id="toasts"');

@@ -113,51 +113,92 @@ describe("settings menu appearance controls", () => {
     assert.doesNotMatch(CSS, /theme-mode-dark|theme-mode-light|theme-mode-system/);
   });
 
-  it("keeps appearance controls in settings and the notification bell immediately before settings in the top bar", () => {
-    const app = loadApp({ localStorage: { "piwebui.theme": "dark", "piwebui.skin": "classic" } });
+  it("shows current settings in the sidebar and expands one picker at a time", () => {
+    const app = loadApp();
+    app.bindEvents();
     app.applyTheme("dark");
     app.applySkin("classic");
-    app.openSettingsMenu(app.el.settingsBtn);
+    app.el.sidebarTools.click();
 
-    const menu = app.el.menuLayer.querySelector(".menu");
-    assert.ok(menu, "settings menu should render");
-    const groups = menu.querySelectorAll(".menu-label").map((n) => n.textContent.trim());
-    assert.deepEqual(groups, ["明暗", "皮肤"]);
-    assert.doesNotMatch(menu.textContent, /通知|提示音|仅后台时响|总是响/);
-    const topbarRight = HTML.match(/<div class="topbar-right">([\s\S]*?)<\/div>/)?.[1] || "";
-    const buttons = topbarRight.match(/<button\b[^>]*>/g) || [];
-    assert.match(buttons.at(-2), /id="taskNotifications"[^>]*aria-controls="notificationDialog"/);
-    assert.match(buttons.at(-1), /id="settingsBtn"/);
-    assert.equal(HTML.match(/id="taskNotifications"/g)?.length, 1);
+    const menu = app.el.menuLayer.querySelector(".settings-menu");
+    assert.ok(menu.contains(app.el.notificationPicker));
+    const mode = menu.querySelector('[aria-controls="themeOptions"]');
+    const skin = menu.querySelector('[aria-controls="skinOptions"]');
+    assert.equal(mode.textContent.trim(), "明暗模式深色");
+    assert.equal(skin.textContent.trim(), "皮肤单色反差");
+    assert.match(CSS, /\.settings-menu\s*\{[^}]*overflow:\s*visible/);
+    assert.match(CSS, /\.tool-options\s*\{[^}]*left:\s*calc\(100% \+ \d+px\)/);
+    const modes = mode.parentNode.querySelector(".tool-options");
+    const skins = skin.parentNode.querySelector(".tool-options");
+    assert.ok(modes.hidden && skins.hidden);
+    assert.deepEqual(modes.querySelectorAll("button").map((n) => n.textContent.trim()), ["浅色", "深色", "跟随系统"]);
+    assert.deepEqual(skins.querySelectorAll("button").map((n) => n.textContent.trim()),
+      ["简约灰阶", "单色反差", "赭红纸本", "赛博终端", "蓝调海盐", "极光玻璃", "薄荷陶瓷"]);
+    assert.equal(modes.querySelector('[aria-checked="true"]').textContent.trim(), "深色");
+    assert.equal(skins.querySelector('[aria-checked="true"]').textContent.trim(), "单色反差");
 
-    const items = menu.querySelectorAll(".menu-item");
-    const labels = items.map((n) => n.textContent.trim());
-    assert.ok(!labels.includes("开") && !labels.includes("关"));
-    for (const expected of ["浅色", "深色", "跟随系统", "简约灰阶", "单色反差", "赭红纸本", "赛博终端", "蓝调海盐", "极光玻璃", "薄荷陶瓷"]) {
-      assert.ok(labels.includes(expected), "missing settings menu item: " + expected);
-    }
-
-    // Clicking a theme item & a skin item applies them live
-    items.find((n) => n.textContent.trim() === "浅色").click();
+    skin.click();
+    assert.equal(skins.hidden, false);
+    assert.equal(skin.getAttribute("aria-expanded"), "true");
+    mode.click();
+    assert.ok(skins.hidden && !modes.hidden);
+    assert.equal(skin.getAttribute("aria-expanded"), "false");
+    modes.querySelectorAll("button").find((n) => n.textContent.trim() === "浅色").click();
     assert.equal(app.document.documentElement.dataset.theme, "light");
-    app.openSettingsMenu(app.el.settingsBtn);
-    app.el.menuLayer.querySelectorAll(".menu-item").find((n) => n.textContent.trim() === "极光玻璃").click();
+    assert.ok(app.el.menuLayer.hidden);
+    app.el.sidebarTools.click();
+    const reopened = app.el.menuLayer.querySelector('[aria-controls="skinOptions"]');
+    reopened.parentNode.emit("pointerenter", { pointerType: "mouse" });
+    assert.equal(reopened.getAttribute("aria-expanded"), "true");
+    reopened.parentNode.querySelectorAll("button").find((n) => n.textContent.trim() === "极光玻璃").click();
     assert.equal(app.document.documentElement.dataset.skin, "aurora");
   });
 
-  it("uses a #settingsBtn menu button and Cmd/Ctrl+, shortcut instead of the old appearance button", () => {
-    const btn = HTML.match(/<button[^>]*id="settingsBtn"[^>]*>[\s\S]*?<\/button>/);
-    assert.ok(btn, "missing #settingsBtn");
+  it("keeps tools beside the workspace switcher in team space and limits team management to the main service", () => {
+    const app = loadApp();
+    app.bindEvents();
+    for (const main of [true, false]) {
+      Object.assign(app.state, { workspaceGroups: main ? [] : null, workspaceLocked: !main, guestWorkspacesEnabled: main });
+      app.applySnapshot({ key: app.state.key, messages: [] });
+      assert.equal(app.el.projectChip.hidden, !main);
+      assert.equal(app.el.workspaceChip.hidden, main);
+      assert.equal(app.el.sidebarTools.classList.contains("compact"), !main);
+      assert.ok(!app.el.sidebarTools.hidden);
+      app.el.sidebarTools.click();
+      assert.ok(app.el.menuLayer.contains(app.el.notificationPicker));
+      assert.equal(app.el.menuLayer.textContent.includes("团队管理"), main);
+      assert.equal(app.el.menuLayer.textContent.includes("已归档"), main);
+      app.el.sidebarTools.click();
+    }
+  });
+
+  it("opens sidebar tools with Cmd/Ctrl+, and Escape backs out one level at a time", () => {
+    const btn = HTML.match(/<button[^>]*id="sidebarTools"[^>]*>[\s\S]*?<\/button>/);
+    assert.ok(btn, "missing #sidebarTools");
     assert.match(btn[0], /type="button"/);
     assert.match(btn[0], /aria-haspopup="menu"/);
     assert.match(btn[0], /aria-expanded="false"/);
-    assert.match(btn[0], /#i-dots/);
+    assert.match(btn[0], /#i-settings/);
+    assert.doesNotMatch(HTML.match(/<header class="topbar">[\s\S]*?<\/header>/)[0], /taskNotifications|#i-dots/);
+    assert.doesNotMatch(HTML + JS, /settingsBtn/);
+    assert.equal(HTML.match(/id="taskNotifications"/g)?.length, 1);
 
     const app = loadApp();
     app.bindEvents();
-    const ev = app.document.emit("keydown", { key: ",", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false });
-    assert.ok(app.el.menuLayer.querySelector(".settings-menu"), "Cmd+, should open settings menu");
-    void ev;
+    app.el.app.classList.add("sidebar-hidden");
+    app.document.emit("keydown", { key: ",", metaKey: true });
+    assert.ok(!app.el.app.classList.contains("sidebar-hidden"));
+    assert.equal(app.state.menuAnchor, app.el.sidebarTools);
+    const mode = app.el.menuLayer.querySelector('[aria-controls="themeOptions"]');
+    mode.parentNode.emit("keydown", { key: "ArrowRight", target: mode });
+    assert.equal(mode.getAttribute("aria-expanded"), "true");
+    app.document.emit("keydown", { key: "Escape" });
+    assert.equal(mode.getAttribute("aria-expanded"), "false");
+    assert.equal(app.el.menuLayer.hidden, false);
+    app.document.emit("keydown", { key: "Escape" });
+    assert.equal(app.el.menuLayer.hidden, true);
+    app.document.emit("keydown", { key: ",", ctrlKey: true });
+    assert.ok(app.el.menuLayer.querySelector(".settings-menu"));
 
     assert.doesNotMatch(JS, /themeBtn|openAppearanceMenu/);
     assert.doesNotMatch(HTML, /themeBtn|openAppearanceMenu/);

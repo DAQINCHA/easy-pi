@@ -384,6 +384,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   transition: background .16s var(--ease), border-color .16s var(--ease);
 }
 .workspace:hover { background: var(--paper); border-color: var(--ink); }
+#sidebarTools.compact { flex: 0 0 44px; justify-content: center; }
+#sidebarTools.compact :is(.ws-text, .ws-caret) { display: none; }
 .ws-icon { display: grid; place-items: center; color: var(--text-3); flex: none; }
 .ws-icon svg { width: 16px; height: 16px; }
 .ws-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; overflow: hidden; }
@@ -400,14 +402,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .sidebar-controls { display: flex; align-items: center; gap: 4px; flex: none; }
 .icon-btn:hover, .search-toggle[aria-expanded="true"] { background: var(--bg-hover); color: var(--accent-fg); }
 .icon-btn svg { width: 17px; height: 17px; }
-
-.topbar-more {
-  display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--radius);
-  color: var(--text-2); background: transparent; flex: none;
-  transition: background .15s var(--ease), color .15s var(--ease);
-}
-.topbar-more svg { width: 18px; height: 18px; }
-.topbar-more:hover, .topbar-more:focus-visible, .topbar-more[aria-expanded="true"] { background: var(--bg-hover); color: var(--accent-fg); }
 
 /* ------------------------------ main ------------------------------ */
 .main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-chat); }
@@ -735,6 +729,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .composer-shell { position: relative; z-index: 18; padding: 0 24px calc(14px + env(safe-area-inset-bottom)); background: transparent; }
 .composer-stack { position: relative; width: 100%; max-width: var(--thread-max); margin: 0 auto; }
 .composer {
+  container-type: inline-size;
   padding: 10px 10px 8px; border-radius: var(--radius);
   border: var(--border-width) solid var(--ink); background: var(--paper); box-shadow: var(--shadow-composer);
   transition: border-color .2s var(--ease), box-shadow .2s var(--ease);
@@ -745,7 +740,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #input::placeholder { color: var(--text-4); }
 .composer-bar { display: flex; align-items: center; gap: 6px; padding: 2px 2px 0; }
 .composer-left { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
-.composer-right { display: flex; align-items: center; gap: 4px; }
+.composer-right { display: flex; flex: none; align-items: center; gap: 4px; }
+#attachBtn { width: 28px; height: 28px; border: 1px solid var(--border); border-radius: 50%; }
+#attachBtn svg { width: 15px; height: 15px; }
+#statusHint { margin: 0 6px 6px; color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
 
 .chip {
   display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border-radius: var(--radius);
@@ -814,18 +812,14 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .ctx-warn-action:hover, .ctx-warn-close:hover { background: var(--bg-hover); color: var(--accent-fg); border-color: var(--ink); }
 .ctx-warn-action:focus-visible, .ctx-warn-close:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
-.composer-hint { max-width: var(--thread-max); margin: 7px auto 0; display: flex; justify-content: space-between; gap: 12px; padding: 0 8px; font-size: 11px; color: var(--text-4); }
-.composer-hint:has(.composer-workspace:not([hidden])) { display: flex; align-items: center; margin-top: 4px; padding-left: 0; }
 .composer-workspace {
-  display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 45%;
+  display: flex; align-items: center; gap: 5px; min-width: 0; max-width: min(190px, 43%);
   padding: 5px 8px; border-radius: var(--radius); font-size: 12px; color: var(--text-3);
 }
 .composer-workspace svg:not(.ws-caret) { width: 15px; height: 15px; flex: none; }
 .composer-workspace .ws-caret { color: inherit; }
 #projectName { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .composer-workspace:hover, .composer-workspace[aria-expanded="true"] { background: var(--bg-hover); color: var(--accent-fg); }
-.composer-workspace:not([hidden]) ~ #hintText { margin-left: auto; }
-.hint-right { text-align: right; }
 .attach-row { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 4px 8px; }
 .pending-edit-bar {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
@@ -869,8 +863,18 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   animation: pop .16s var(--ease);
 }
 .menu-label { display: flex; align-items: center; gap: 9px; padding: 7px 9px 4px; font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-4); }
-.settings-menu .menu-label { gap: 3px; font-size: 12px; font-weight: 500; letter-spacing: 0; color: var(--text-4); }
-.settings-menu .menu-label .mi-ico, .settings-menu .menu-label .mi-ico svg { width: 12px; height: 12px; }
+.settings-menu { width: 236px; overflow: visible; }
+.settings-menu .menu-item { min-height: 36px; }
+.tool-picker { position: relative; }
+.tool-value { font-size: 12px; color: var(--text-3); }
+.tool-caret { flex: none; width: 13px; height: 13px; margin-left: -4px; }
+.tool-picker > button[aria-expanded="true"]:not(:hover, :focus-visible) { background: var(--bg-selected); color: var(--text-selected); }
+.tool-picker > button[aria-expanded="true"]:not(:hover, :focus-visible) :is(.mi-ico, .tool-value),
+.tool-picker > button:is(:hover, :focus-visible) .tool-value { color: inherit; }
+.tool-options {
+  z-index: 1; bottom: -6px; left: calc(100% + 10px); min-width: 0; width: 164px;
+  max-height: calc(100dvh - var(--sat) - var(--sab) - 240px); overscroll-behavior: contain;
+}
 .mi-ico { display: grid; place-items: center; width: 16px; height: 16px; color: var(--text-4); flex: none; }
 .mi-ico svg, .mi-ico img { width: 15px; height: 15px; display: block; }
 html[data-theme="dark"] .model-icon-mono { filter: invert(1); }
@@ -1072,47 +1076,43 @@ textarea.field { height: auto; min-height: 110px; padding: 9px 11px; resize: ver
 
 /* 任务通知独立于输入框上方的操作提示。 */
 #taskNotifications[data-enabled="true"] .bell-off { display: none; }
-.task-banner button:hover, #notificationDialog button:enabled:hover {
+.task-banner button:hover, #notificationOptions button:enabled:hover {
   background: color-mix(in srgb, var(--text-1) 5%, transparent);
 }
 .task-banner-close:hover { color: var(--text-1); }
-#notificationDialog, .task-banner {
+#notificationOptions, .task-banner {
   --notice-panel: var(--bg-elev);
   --notice-line: var(--border);
   --notice-muted: var(--text-3);
   color: var(--text-1); background: var(--notice-panel); line-height: 1.5;
   border: 1px solid var(--notice-line); box-shadow: var(--notice-shadow, var(--shadow-pop));
 }
-html[data-skin="aurora"] :is(#notificationDialog, .task-banner) { --notice-panel: var(--topbar-bg); }
-html[data-skin="codex"] :is(#notificationDialog, .task-banner) {
+html[data-skin="aurora"] :is(#notificationOptions, .task-banner) { --notice-panel: var(--topbar-bg); }
+html[data-skin="codex"] :is(#notificationOptions, .task-banner) {
   --notice-panel: var(--bg-chat);
   --notice-line: color-mix(in srgb, var(--text-1) 8%, transparent);
   --notice-muted: color-mix(in srgb, var(--text-1) 65%, transparent);
   --notice-shadow: 0 8px 24px rgba(0, 0, 0, .08);
 }
-html[data-skin="codex"][data-theme="dark"] :is(#notificationDialog, .task-banner) {
+html[data-skin="codex"][data-theme="dark"] :is(#notificationOptions, .task-banner) {
   --notice-line: rgba(255, 255, 255, .085);
   --notice-shadow: 0 8px 28px rgba(0, 0, 0, .24);
 }
-#notificationDialog {
-  width: min(400px, calc(100vw - 28px)); max-height: calc(100dvh - 32px - var(--sat) - var(--sab));
-  overflow: auto; margin: auto; padding: 16px 20px; border-radius: 18px;
-}
-#notificationDialog::backdrop { background: rgba(0, 0, 0, .36); }
-#notificationDialog header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; font-size: 17px; }
-#notificationDialog button { min-height: 36px; padding: 6px 9px; border-radius: 8px; font-size: 14px; color: var(--link); }
-#notificationDialog button:disabled { color: var(--text-disabled); cursor: not-allowed; }
+#notificationOptions { width: 320px; padding: 4px 14px; }
+.notification-setting:first-child { border: 0; }
+#notificationOptions button { min-height: 36px; padding: 6px 9px; border-radius: 8px; font-size: 14px; color: var(--link); }
+#notificationOptions button:disabled { color: var(--text-disabled); cursor: not-allowed; }
 .notification-setting { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--notice-line); }
 .notification-setting label { flex: 1; padding: 12px 0; font-size: 14px; cursor: pointer; }
 .notification-setting small, .task-banner small { display: block; margin-top: 2px; color: var(--notice-muted); font-size: 12px; }
-#notificationDialog input {
+#notificationOptions input {
   appearance: none; flex: none; width: 36px; height: 22px; margin: 4px 0; border: 0; border-radius: 12px; padding: 3px;
   background: color-mix(in srgb, var(--text-1) 26%, var(--notice-panel)); cursor: pointer;
 }
-#notificationDialog input::before { content: ""; display: block; width: 16px; height: 16px; background: white; border-radius: 50%; }
-#notificationDialog input:checked { background: var(--link); }
-#notificationDialog input:checked::before { transform: translateX(14px); background: var(--notice-panel); }
-#notificationDialog input:disabled { opacity: .55; cursor: not-allowed; }
+#notificationOptions input::before { content: ""; display: block; width: 16px; height: 16px; background: white; border-radius: 50%; }
+#notificationOptions input:checked { background: var(--link); }
+#notificationOptions input:checked::before { transform: translateX(14px); background: var(--notice-panel); }
+#notificationOptions input:disabled { opacity: .55; cursor: not-allowed; }
 #notifyStatus { margin: 10px 0; font-size: 13px; color: var(--red); line-height: 1.6; }
 #notifyStatus:empty { display: none; }
 #taskBanners {
@@ -1132,8 +1132,7 @@ html[data-skin="codex"][data-theme="dark"] :is(#notificationDialog, .task-banner
 .task-banner-open span { min-width: 0; }
 .task-banner strong, .task-banner small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .task-banner-close { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--notice-muted); }
-.task-banner button:focus-visible, #notificationDialog :focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
-#closeNotifications.pointer-opened:focus { outline: none; }
+.task-banner button:focus-visible, #notificationOptions :focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
 
 /* ---------------------- toasts, resizer, rail --------------------- */
 .toasts { position: absolute; left: 0; right: 0; bottom: calc(100% + 16px); z-index: 90; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
@@ -1395,7 +1394,7 @@ html[data-skin="mint"] .session-item { border-radius: 16px; }
 html[data-skin="mint"] .session-item.active { background: var(--clay-peach); color: var(--clay-peach-ink); box-shadow: inset 0 1px 1px var(--clay-hi), 0 3px 8px var(--clay-peach-shadow); }
 html[data-skin="mint"] .session-item.active .t { color: var(--clay-peach-ink); }
 html[data-skin="mint"] .session-item.active .m { color: var(--text-selected-muted); }
-html[data-skin="mint"] .session-action, html[data-skin="mint"] .topbar-more, html[data-skin="mint"] .icon-btn { border-radius: 50%; }
+html[data-skin="mint"] .session-action, html[data-skin="mint"] .icon-btn { border-radius: 50%; }
 html[data-skin="mint"] .bubble { background: var(--clay-peach); color: var(--clay-peach-ink); border: 0; border-radius: 20px; box-shadow: inset 0 1px 1px var(--clay-hi), 0 6px 14px var(--clay-peach-shadow); }
 html[data-skin="mint"] .msg.assistant .markdown { background: var(--clay-card); border-radius: 20px; padding: 12px 16px; box-shadow: inset 0 1px 1px var(--clay-hi), 0 6px 14px var(--clay-drop); }
 html[data-skin="mint"] .action { background: transparent; border: 0; border-radius: 999px; box-shadow: none; color: var(--text-2); }
@@ -1473,7 +1472,7 @@ html[data-skin="aurora"] .session-item { border-radius: 12px; }
 html[data-skin="aurora"] .session-item.active { background: var(--aurora-session); box-shadow: inset 0 0 0 1px var(--aurora-ring); color: var(--text-selected); }
 html[data-skin="aurora"] .session-item.active .t { color: var(--text-selected); }
 html[data-skin="aurora"] .session-item.active .m { color: var(--text-selected-muted); }
-html[data-skin="aurora"] .session-action, html[data-skin="aurora"] .topbar-more { border-radius: 8px; }
+html[data-skin="aurora"] .session-action { border-radius: 8px; }
 html[data-skin="aurora"] .bubble { background: var(--aurora-bubble); border-radius: 16px; color: var(--text-1); }
 html[data-skin="aurora"] .action { background: transparent; border-color: transparent; border-radius: 8px; color: var(--text-2); }
 html[data-skin="aurora"] .action:hover { background: var(--bg-hover); color: var(--accent-fg); }
@@ -1845,8 +1844,7 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   .app.sidebar-settling .scrim { pointer-events: auto; will-change: opacity; }
   .app.sidebar-open .thread { overscroll-behavior: contain; touch-action: none; }
 
-  .task-banner-close, #notificationDialog button { min-width: 44px; min-height: 44px; }
-  #notificationDialog { padding: 12px 14px; }
+  .task-banner-close, #notificationOptions button { min-width: 44px; min-height: 44px; }
   #taskBanners {
     top: calc(var(--vv-top, 0px) + var(--mobile-topbar-h) + var(--sat) + 8px);
     left: max(10px, var(--sal)); right: max(10px, var(--sar)); width: auto;
@@ -1868,12 +1866,12 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   .sidebar-controls { gap: 8px; }
   .sidebar-head .brand-version { max-width: 19%; overflow: hidden; text-overflow: ellipsis; }
   .sidebar-controls .icon-btn, .topbar .regenerate-title,
-  .topbar .nav-toggle, .topbar .topbar-new-chat, .topbar .topbar-more { position: relative; width: 36px; height: 36px; }
+  .topbar .nav-toggle, .topbar .topbar-new-chat { position: relative; width: 36px; height: 36px; }
   .sidebar-controls .icon-btn::after, .topbar .regenerate-title::after,
-  .topbar .nav-toggle::after, .topbar .topbar-new-chat::after, .topbar .topbar-more::after,
-  .composer-right #attachBtn::after, html.kb-open .send::after { content: ""; position: absolute; inset: -4px; }
+  .topbar .nav-toggle::after, .topbar .topbar-new-chat::after,
+  #attachBtn::after, html.kb-open .send::after { content: ""; position: absolute; inset: -4px; }
   .sidebar-controls .icon-btn svg, .topbar .regenerate-title svg,
-  .topbar .nav-toggle svg, .topbar .topbar-new-chat svg, .topbar .topbar-more svg { width: 19px; height: 19px; }
+  .topbar .nav-toggle svg, .topbar .topbar-new-chat svg { width: 19px; height: 19px; }
   .search { height: 44px; }
   .search-close { width: 40px; height: 40px; }
   .search-close svg { width: 17px; height: 17px; }
@@ -1893,7 +1891,7 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   #input, .search input, .modal input, .modal textarea { font-size: 16px; }
   .composer-bar { gap: 8px; padding-top: 4px; }
   .chip { min-height: 34px; height: auto; padding: 4px 10px; font-size: 12.5px; }
-  .composer-right #attachBtn { position: relative; width: 36px; height: 36px; }
+  #attachBtn { position: relative; width: 36px; height: 36px; }
   .send { width: 40px; height: 40px; }
   .btn { min-height: 38px; }
   .guest-access .btn, .guest-address .btn, .team-controls .tpl-op, .archive-row .tpl-op { min-height: 44px; padding-inline: 10px; }
@@ -1903,15 +1901,12 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   .favorite-project { width: 44px; height: 44px; }
   .removed-projects summary, .restore-project, .composer-workspace { min-height: 44px; }
   .removed-projects summary { line-height: 30px; }
-  .composer-workspace { max-width: 70%; font-size: 13px; }
-  .composer-workspace:not([hidden]) ~ #hintText { display: none; }
-  .composer-workspace:not([hidden]) ~ .hint-right { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .composer-hint:has(.composer-workspace:not([hidden])) { margin-top: 0; margin-bottom: -6px; }
+  .composer-workspace { font-size: 13px; }
   .ctx-warn-close { width: 30px; height: 30px; }
   .session-item { min-height: 44px; }
   .group-create, .session-group-toggle, .group-actions, .group-more { min-height: 44px; font-size: 14px; }
   .group-actions { width: 44px; }
-  .menu-item { min-height: 44px; padding: 9px 10px; font-size: 14px; }
+  .menu-item, .settings-menu .menu-item { min-height: 44px; padding: 9px 10px; font-size: 14px; }
   .modal-layer { padding: calc(16px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left)); }
   .modal { max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 32px); }
   .modal.modal-wide, .modal.modal-image { width: 100%; max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px); }
@@ -1931,22 +1926,50 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   html[data-skin="aurora"] .session-item.active { background: var(--aurora-session); }
 }
 
-@media screen and (max-width: 560px) {
-  .composer-left { overflow: hidden; }
-  #modelChip { gap: 4px; padding-inline: 6px; max-width: min(230px, 58vw); }
-  .chip.ctx { padding: 0 5px; }
+/* 侧栏也会占去可用宽度，按输入框本身的空间逐级精简。 */
+@container (max-width: 600px) {
+  #modelChip, .composer-workspace { gap: 4px; padding-inline: 5px; }
+  .chip.ctx, .chip.tok { width: 32px; justify-content: center; padding-inline: 0; }
   #ctxText, #tokChipText { display: none; }
+}
+@container (max-width: 460px) {
+  #modelChipLevel, .composer-workspace .ws-caret { display: none; }
+  #modelChip { max-width: 100%; }
+}
+@container (max-width: 385px) {
+  #modelChipIcon, #modelChip > svg { display: none; }
+  .composer-bar { gap: 4px; }
+}
+@container (max-width: 310px) {
+  .composer-workspace { flex: 0 0 32px; justify-content: center; }
+  #projectName { display: none; }
 }
 
 @media screen and (max-width: 520px) {
   .archive-time { display: none; }
   .project-group .group-items { padding-left: 10px; }
   .working, .turn-status { padding-left: 0; }
-  .composer-hint, .queue-hint { display: none; }
+  .queue-hint { display: none; }
   .queue-rail { padding: 7px 8px 8px; }
   .queue-item { gap: 6px; }
   .suggestions { gap: 8px; }
   .suggestions button { font-size: 13px; min-height: 36px; height: auto; padding: 6px 12px; }
+}
+
+@media screen and (max-width: 720px), screen and (hover: none), screen and (max-height: 520px) {
+  .settings-menu {
+    width: min(300px, calc(100vw - 32px - var(--sal) - var(--sar)));
+    overflow-y: auto; overscroll-behavior: contain;
+  }
+  .settings-menu .menu-item { min-height: 44px; }
+  .tool-picker .tool-caret { transform: rotate(90deg); }
+  .tool-picker > [aria-expanded="true"] .tool-caret { transform: rotate(-90deg); }
+  .settings-menu .tool-picker .tool-options, .settings-menu #notificationOptions {
+    position: static; width: auto; max-height: none; padding: 0 4px 0 18px;
+    background: transparent; border: 0; border-radius: 0; box-shadow: none; animation: none;
+  }
+  .notification-setting { gap: 6px; }
+  .notification-setting label { padding: 9px 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1955,7 +1978,7 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
 }
 
 @media print {
-  #taskBanners, #notificationDialog { display: none; }
+  #taskBanners, #notificationOptions { display: none; }
   .app { display: block; height: auto; border-top: 0; }
   .topbar { position: static; height: auto; min-height: 0; padding: 0 0 8px; box-shadow: none; }
   .sidebar, .scrim, .sidebar-resizer, .message-rail, .composer-shell, .to-bottom, .menu-layer, .modal-layer { display: none !important; }

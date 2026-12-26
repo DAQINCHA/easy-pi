@@ -14,7 +14,7 @@ const EL_IDS = {
   sidebarTools: "sidebarTools", teamWorkspaceName: "teamWorkspaceName", projectChip: "projectChip", projectName: "projectName",
   menuBtn: "sidebarToggle", mobileNewChatBtn: "mobileNewChatBtn", title: "sessionTitle", brandVersion: "brandVersion",
   regenerateTitleBtn: "regenerateTitleBtn",
-  settingsBtn: "settingsBtn", thread: "thread", messages: "messages", empty: "emptyState",
+  thread: "thread", messages: "messages", empty: "emptyState",
   suggestions: "suggestions", emptyPickBtn: "emptyPickBtn", toBottom: "toBottom",
   input: "input", composer: "composer", attachRow: "attachRow",
   pendingEditBar: "pendingEditBar", pendingEditText: "pendingEditText", pendingEditCancel: "pendingEditCancel",
@@ -24,9 +24,10 @@ const EL_IDS = {
   ctxChip: "ctxChip", ctxArc: "ctxArc", ctxText: "ctxText",
   queuePill: "queuePill", queueCount: "queueCount", queueRail: "queueRail", queueList: "queueList",
   ctxWarnBar: "ctxWarnBar", ctxWarnPercent: "ctxWarnPercent", ctxWarnCompact: "ctxWarnCompact", ctxWarnDismiss: "ctxWarnDismiss",
-  hintText: "hintText", statusHint: "statusHint", tokChip: "tokChip", tokChipText: "tokChipText",
+  statusHint: "statusHint", tokChip: "tokChip", tokChipText: "tokChipText",
   menuLayer: "menuLayer", modalLayer: "modalLayer", toasts: "toasts",
-  taskNotifications: "taskNotifications", taskBanners: "taskBanners", notificationDialog: "notificationDialog",
+  taskBanners: "taskBanners", taskNotifications: "taskNotifications", notifyValue: "notifyValue",
+  notificationPicker: "notificationPicker", notificationOptions: "notificationOptions",
   notifyBanner: "notifyBanner", notifySound: "notifySound", notifySystem: "notifySystem", notifyStatus: "notifyStatus",
   previewSound: "previewSound",
 };
@@ -591,7 +592,7 @@ function removeWorkspace(path) {
   const name = workspaceLabel(path);
   openModal({
     title: "从侧栏移除工作区",
-    body: `<p>移除「${escapeHtml(name)}」后，文件、会话和置顶记录都会保留。在输入框下方的工作区菜单中可以恢复。</p><p class="workspace-path">${escapeHtml(path)}</p>`,
+    body: `<p>移除「${escapeHtml(name)}」后，文件、会话和置顶记录都会保留。在输入框左下角的工作区菜单中可以恢复。</p><p class="workspace-path">${escapeHtml(path)}</p>`,
     actions: [{ label: "取消" }, { label: "从侧栏移除", kind: "primary", onClick: () => {
       changePathSet(REMOVED_KEY, path, true);
       renderSessions();
@@ -650,7 +651,7 @@ function renderWorkspaceGroups(list, now, drafts) {
     if (removed.has(path) || (!rows.length && path !== state.workspace)) continue;
     section(path, name, rows, Math.max(count, rows.length));
   }
-  if (!parts.length) parts.push(`<div class="session-empty">${removed.size ? "可在输入框下方的工作区菜单恢复已移除的工作区" : "选择工作区后开始新对话"}</div>`);
+  if (!parts.length) parts.push(`<div class="session-empty">${removed.size ? "可在输入框左下角的工作区菜单恢复已移除的工作区" : "选择工作区后开始新对话"}</div>`);
   paintSessions(parts);
 }
 
@@ -733,7 +734,7 @@ function suppressListFade() {
 function updateWorkspace() {
   const main = Boolean(state.workspaceGroups);
   const label = workspaceLabel(state.workspace);
-  el.sidebarTools.hidden = !main;
+  el.sidebarTools.classList.toggle("compact", !main);
   el.projectChip.hidden = !main;
   el.workspaceChip.hidden = main;
   el.workspaceName.textContent = state.workspaceLocked ? "团队空间" : label;
@@ -1148,7 +1149,7 @@ function updateSendState() {
     el.sendBtn.disabled = true; el.sendBtn.classList.remove("is-stop");
     setHidden(el.sendBtn.querySelector(".send-icon"), false);
     setHidden(el.sendBtn.querySelector(".stop-icon"), true);
-    el.sendBtn.title = "请先选择工作目录"; el.hintText.textContent = "请先选择工作目录";
+    el.sendBtn.title = "请先选择工作目录";
     return;
   }
   el.input.disabled = false; el.input.placeholder = "给 pi 发消息，输入 / 查看命令";
@@ -1158,13 +1159,13 @@ function updateSendState() {
   el.sendBtn.disabled = Boolean(state.opening) || (!state.streaming && !hasText);
   setHidden(el.sendBtn.querySelector(".send-icon"), stop);
   setHidden(el.sendBtn.querySelector(".stop-icon"), !stop);
-  el.sendBtn.title = stop ? "停止（Esc）" : state.streaming ? "发送并排队到下一轮（Enter）" : hasText ? "发送" : "输入内容后发送";
-  el.hintText.textContent = state.streaming
-    ? (hasText ? "Enter 排队到下一轮 · 排队项可插入当前任务 · Esc 停止" : "Enter 排队到下一轮 · Esc 停止")
-    : "Enter 发送 · Shift + Enter 换行";
+  el.sendBtn.title = stop ? "停止（Esc）" : state.streaming ? "发送并排队到下一轮（Enter） · 排队项可插入当前任务" : hasText ? "发送" : "输入内容后发送";
 }
 
-const setStatus = (t) => { el.statusHint.textContent = t || ""; };
+const setStatus = (text) => {
+  el.statusHint.hidden = !text || text === "已连接" || state.needsWorkspace;
+  el.statusHint.textContent = el.statusHint.hidden ? "" : text;
+};
 const dispatchTask = (ev) => { state.task = reduceTaskState(state.task, ev); };
 
 function syncConnectionHint(extra) {
@@ -2891,7 +2892,7 @@ function syncTaskNotifySettings() {
   el.notifySound.disabled = el.previewSound.disabled = !AudioEngine;
   el.notifySound.checked = Boolean(AudioEngine) && store.get(SOUND_KEY) === "always";
   if (!AudioEngine) $("notifySoundHint").textContent = "此浏览器不支持提示音";
-  if (!el.notifySound.checked && audioCtx && !el.notificationDialog.open) {
+  if (!el.notifySound.checked && audioCtx && el.notificationOptions.hidden) {
     void audioCtx.close().catch(() => {});
     audioCtx = null;
   }
@@ -2902,7 +2903,9 @@ function syncTaskNotifySettings() {
     : permission === "denied" && nativeNotifications ? "请在 Mac 系统设置的「通知」中允许 Easy-Pi 发送通知"
     : permission === "denied" ? "请在浏览器的网站设置中允许通知"
     : nativeNotifications ? "切换到其他窗口时在 Mac 上提醒" : "切换到其他窗口或标签页时提醒";
-  el.taskNotifications.dataset.enabled = String(el.notifyBanner.checked || el.notifySound.checked || el.notifySystem.checked);
+  const enabled = el.notifyBanner.checked || el.notifySound.checked || el.notifySystem.checked;
+  el.taskNotifications.dataset.enabled = String(enabled);
+  el.notifyValue.textContent = enabled ? "已开启" : "已关闭";
   if (!el.notifyBanner.checked) clearTaskBanners();
 }
 
@@ -2926,25 +2929,7 @@ async function setNotifyPref(on) {
 }
 
 function initTaskNotifications() {
-  const dialog = el.notificationDialog;
-  const closeButton = $("closeNotifications");
-  el.taskNotifications.addEventListener("click", (event) => {
-    closeMenu();
-    el.notifyStatus.textContent = "";
-    syncTaskNotifySettings();
-    dialog.showModal();
-    closeButton.classList.toggle("pointer-opened", event.detail > 0 && document.activeElement === closeButton);
-  });
-  const restoreOutline = () => closeButton.classList.remove("pointer-opened");
-  closeButton.addEventListener("blur", restoreOutline);
-  closeButton.addEventListener("keydown", restoreOutline);
-  closeButton.addEventListener("click", () => dialog.close());
-  dialog.addEventListener("close", syncTaskNotifySettings);
-  dialog.addEventListener("click", (event) => {
-    if (event.target !== dialog) return;
-    const rect = dialog.getBoundingClientRect();
-    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
-  });
+  bindToolPicker(el.notificationPicker, el.taskNotifications, el.notificationOptions);
   const audioError = () => { el.notifyStatus.textContent = "无法播放提示音，请检查浏览器的声音权限。"; };
   el.previewSound.addEventListener("click", async () => {
     el.notifyStatus.textContent = "";
@@ -2980,7 +2965,6 @@ async function visitTask({ sessionId, file, workspace }) {
   if (state.authModalOpen || !sessionId) return;
   state.lastHiddenAt = 0;
   store.set(PWA_LAST_ACTIVE_KEY, String(Date.now()));
-  if (el.notificationDialog.open) el.notificationDialog.close();
   closeMenu();
   if (!el.searchPanel.hidden) setSessionSearchOpen(false);
   if (el.app.classList.contains("sidebar-open")) closeMobileSidebar();
@@ -3644,6 +3628,12 @@ function chooseSlash() {
 }
 
 function closeMenu() {
+  if (state.menuAnchor === el.sidebarTools) {
+    setToolPicker(null);
+    // 通知开关在菜单关闭时仍需同步系统权限和其他标签页的设置。
+    el.notificationPicker.hidden = true;
+    document.body.appendChild(el.notificationPicker);
+  }
   if (state.menuAnchor?.getAttribute("aria-haspopup") === "menu") state.menuAnchor.setAttribute("aria-expanded", "false");
   el.menuLayer.hidden = true; el.menuLayer.innerHTML = ""; el.menuLayer.onclick = null;
   state.menuAnchor = null; if (state.slash) state.slash = null;
@@ -3661,6 +3651,11 @@ function openMenu(anchor, items, options = {}) {
     const list = menu.querySelector(".menu-list") || menu;
     for (const item of items) {
       if (!item) continue;
+      if (item.picker) {
+        list.appendChild(item.picker);
+        item.picker.hidden = false;
+        continue;
+      }
       if (item.sep) { const d = document.createElement("div"); d.className = "menu-sep"; list.appendChild(d); continue; }
       if (item.labelOnly) {
         const d = document.createElement("div"); d.className = "menu-label";
@@ -3707,7 +3702,13 @@ function openMenu(anchor, items, options = {}) {
   const w = menu.offsetWidth, h = menu.offsetHeight;
   const sL = inset("--sal"), sR = inset("--sar");
   menu.style.left = Math.round(clamp(options.align === "right" ? rect.right - w : rect.left, vpL + sL + 8, Math.max(vpL + sL + 8, vpL + vpW - w - sR - 8))) + "px";
-  menu.style.top = Math.round(clamp(preferUp ? rect.top - h - 6 : rect.bottom + 6, minT, Math.max(minT, maxB - h))) + "px";
+  if (options.growUp && up >= 140) {
+    // 手机内联展开二级菜单时，底边保持在入口上方。
+    menu.style.bottom = Math.round(window.innerHeight - rect.top + 6) + "px";
+    menu.style.maxHeight = up + "px";
+  } else {
+    menu.style.top = Math.round(clamp(preferUp ? rect.top - h - 6 : rect.bottom + 6, minT, Math.max(minT, maxB - h))) + "px";
+  }
   el.menuLayer.onclick = (e) => { if (e.target === el.menuLayer) closeMenu(); };
   return menu;
 }
@@ -4465,7 +4466,7 @@ function closeEventStreams() {
 function openAuthModal({ onAuthenticated, disabled = false, team = state.workspaceLocked } = {}) {
   if (state.authModalOpen) return;
   clearTaskBanners();
-  if (el.notificationDialog.open) el.notificationDialog.close();
+  closeMenu();
   state.authModalOpen = true;
   let submitting = false;
   const passwordLabel = team ? "团队密码" : "访问密码";
@@ -4690,20 +4691,122 @@ function openArchiveModal() {
   });
 }
 
-function openSettingsMenu(anchor) {
-  if (!el.menuLayer.hidden && state.menuAnchor === anchor) return closeMenu();
+let openTool = null, toolTimer = 0;
+
+function setToolPicker(next) {
+  clearTimeout(toolTimer);
+  if (openTool === next) return;
+  const previous = openTool;
+  openTool = next;
+  for (const tool of [previous, next]) {
+    if (!tool) continue;
+    const expanded = tool === next;
+    tool.panel.hidden = !expanded;
+    tool.trigger.setAttribute("aria-expanded", String(expanded));
+    if (tool.panel === el.notificationOptions) {
+      if (expanded) el.notifyStatus.textContent = "";
+      syncTaskNotifySettings();
+    }
+  }
+}
+
+function closeToolPicker() {
+  const trigger = openTool.trigger;
+  setToolPicker(null);
+  trigger.focus();
+}
+
+function bindToolPicker(picker, trigger, panel) {
+  const tool = { trigger, panel };
+  const inline = () => typeof getComputedStyle === "function" && getComputedStyle(panel).position === "static";
+  const enter = () => {
+    setToolPicker(tool);
+    (panel.querySelector(".active") || panel.querySelector("input") || panel.querySelector("button"))?.focus();
+  };
+  picker.addEventListener("pointerenter", (e) => {
+    if (e.pointerType !== "mouse" || inline()) return;
+    clearTimeout(toolTimer);
+    // 鼠标斜着移向子菜单时，允许短暂经过相邻选项。
+    if (openTool && openTool !== tool) toolTimer = setTimeout(() => setToolPicker(tool), 150);
+    else setToolPicker(tool);
+  });
+  picker.addEventListener("pointerleave", (e) => {
+    if (e.pointerType !== "mouse" || inline()) return;
+    clearTimeout(toolTimer);
+    if (!panel.querySelector(":focus-visible")) toolTimer = setTimeout(() => setToolPicker(null), 180);
+  });
+  trigger.addEventListener("click", (e) => {
+    if (e.detail === 0) return enter();
+    setToolPicker(openTool === tool && (inline() || e.pointerType === "touch") ? null : tool);
+  });
+  picker.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight" && e.target === trigger) { e.preventDefault(); enter(); }
+    if (e.key === "ArrowLeft" && openTool === tool) { e.preventDefault(); closeToolPicker(); }
+  });
+  picker.addEventListener("focusout", (e) => {
+    if (!inline() && openTool === tool && e.relatedTarget && !picker.contains(e.relatedTarget)) setToolPicker(null);
+  });
+}
+
+function appearancePicker(id, label, icon, options, current, apply) {
+  const picker = document.createElement("div");
+  picker.className = "tool-picker";
+  const trigger = document.createElement("button");
+  trigger.type = "button"; trigger.className = "menu-item";
+  trigger.setAttribute("aria-controls", id);
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.setAttribute("aria-haspopup", "menu");
+  trigger.innerHTML = `<span class="mi-ico">${ICON(icon)}</span><span class="grow">${label}</span>` +
+    `<span class="tool-value">${options.find((opt) => opt.id === current).label}</span><svg class="tool-caret" aria-hidden="true"><use href="#i-right"/></svg>`;
+  const panel = document.createElement("div");
+  panel.id = id; panel.className = "menu tool-options"; panel.hidden = true;
+  panel.setAttribute("role", "menu"); panel.setAttribute("aria-label", label);
+  for (const option of options) {
+    const active = option.id === current;
+    const button = document.createElement("button");
+    button.type = "button"; button.className = "menu-item" + (active ? " active" : "");
+    button.setAttribute("role", "menuitemradio"); button.setAttribute("aria-checked", String(active));
+    button.innerHTML = `<span class="grow">${option.label}</span>` + (active ? `<span class="check">${ICON("check")}</span>` : "");
+    button.addEventListener("click", () => { closeMenu(); apply(option.id); el.sidebarTools.focus(); });
+    panel.appendChild(button);
+  }
+  picker.appendChild(trigger); picker.appendChild(panel);
+  bindToolPicker(picker, trigger, panel);
+  return picker;
+}
+
+function openSettingsMenu(focus = false) {
+  if (state.menuAnchor === el.sidebarTools) return closeMenu();
+  if (!sidebarVisible()) toggleSidebar();
   const mode = themePreference(document.documentElement.dataset.mode);
-  openMenu(anchor, [
+  const modes = Object.entries(THEME_LABELS).map(([id, label]) => ({ id, label }));
+  const modeIcon = mode === "light" ? "sun" : mode === "dark" ? "moon" : "monitor";
+  const menu = openMenu(el.sidebarTools, [
     state.workspaceGroups && { label: "已归档", icon: "archive", onClick: openArchiveModal },
     state.guestWorkspacesEnabled && { label: "团队管理", icon: "folder", onClick: openGuestWorkspacesModal },
     (state.workspaceGroups || state.guestWorkspacesEnabled) && { sep: true },
-    { labelOnly: true, label: "明暗", icon: mode === "light" ? "sun" : mode === "dark" ? "moon" : "monitor" },
-    ...["light", "dark", "system"].map((m) => ({ label: THEME_LABELS[m], active: mode === m, onClick: () => applyTheme(m) })),
-    { sep: true },
-    { labelOnly: true, label: "皮肤", icon: "shirt" },
-    ...SKINS.map((s) => ({ label: s.label, active: currentSkin() === s.id, onClick: () => applySkin(s.id) })),
+    { picker: el.notificationPicker },
+    { picker: appearancePicker("themeOptions", "明暗模式", modeIcon, modes, mode, applyTheme) },
+    { picker: appearancePicker("skinOptions", "皮肤", "shirt", SKINS, currentSkin(), applySkin) },
     ...(state.authEnabled ? [{ sep: true }, { label: "退出登录", danger: true, onClick: () => void logoutAuth() }] : []),
-  ], { align: anchor === el.sidebarTools ? "left" : "right", preferUp: anchor === el.sidebarTools, className: "settings-menu" });
+  ], { preferUp: true, growUp: true, className: "settings-menu" });
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", "工具与设置");
+  const entries = [...menu.querySelectorAll(".menu-item")].filter((item) => !item.closest(".tool-options"));
+  for (const entry of entries) entry.setAttribute("role", "menuitem");
+  menu.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const panel = e.target.closest(".tool-options");
+    const buttons = panel ? [...panel.querySelectorAll("button, input")].filter((b) => !b.disabled) : entries;
+    if (!buttons.length) return;
+    e.preventDefault();
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    buttons[(buttons.indexOf(e.target) + step + buttons.length) % buttons.length].focus();
+  });
+  menu.addEventListener("focusout", (e) => {
+    if (e.relatedTarget && !menu.contains(e.relatedTarget) && e.relatedTarget !== el.sidebarTools) closeMenu();
+  });
+  if (focus) entries[0]?.focus();
 }
 
 const sidebarVisible = () => window.innerWidth <= 900 ? el.app.classList.contains("sidebar-open") : !el.app.classList.contains("sidebar-hidden");
@@ -4744,6 +4847,7 @@ function syncNavToggle() {
 function closeMobileSidebar() { el.app.classList.remove("sidebar-open"); beginSidebarToggle(); syncNavToggle(); }
 
 function toggleSidebar() {
+  if (state.menuAnchor === el.sidebarTools) closeMenu();
   if (window.innerWidth <= 900) {
     if (!el.app.classList.contains("sidebar-open") && document.activeElement === el.input) el.input.blur();
     el.app.classList.toggle("sidebar-open");
@@ -5204,8 +5308,7 @@ function bindEvents() {
   });
   el.menuBtn.addEventListener("click", toggleSidebar);
   el.scrim.addEventListener("click", closeMobileSidebar);
-  el.settingsBtn.addEventListener("click", () => openSettingsMenu(el.settingsBtn));
-  el.sidebarTools.addEventListener("click", () => openSettingsMenu(el.sidebarTools));
+  el.sidebarTools.addEventListener("click", (e) => openSettingsMenu(!e.detail));
   for (const chip of [el.workspaceChip, el.projectChip]) {
     chip.addEventListener("click", () => (state.needsWorkspace ? openWorkspacePicker() : openWorkspaceMenu()));
   }
@@ -5364,7 +5467,6 @@ function bindEvents() {
     closeMenu();
   }, true);
   document.addEventListener("keydown", (e) => {
-    if (el.notificationDialog.open) return;
     if (!el.modalLayer.hidden) { if (e.key === "Escape") el.modalLayer.querySelector("[data-close]")?.click(); return; }
     const meta = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
     if (meta && k === "n") {
@@ -5374,8 +5476,14 @@ function bindEvents() {
     }
     if (meta && k === "b") { e.preventDefault(); return toggleSidebar(); }
     if (meta && k === "f") { e.preventDefault(); return setSessionSearchOpen(true); }
-    if (meta && e.key === ",") { e.preventDefault(); return openSettingsMenu(el.settingsBtn); }
+    if (meta && e.key === ",") { e.preventDefault(); return openSettingsMenu(true); }
     if (e.key === "Escape" && !e.isComposing) {
+      if (state.menuAnchor === el.sidebarTools) {
+        e.preventDefault();
+        if (openTool) return closeToolPicker();
+        closeMenu();
+        return el.sidebarTools.focus();
+      }
       if (!el.menuLayer.hidden) return closeMenu();
       if (!el.searchPanel.hidden) { e.preventDefault(); return setSessionSearchOpen(false, true); }
       if (state.streaming) { e.preventDefault(); abortRun(); }

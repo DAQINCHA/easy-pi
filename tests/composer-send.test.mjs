@@ -29,6 +29,40 @@ function userBubbles(app) {
 }
 
 describe("composer send recovery and queueing", () => {
+  it("starts the composer toolbar with the round attachment button and workspace selector", () => {
+    const toolbar = HTML.match(/<div class="composer" id="composer">[\s\S]*?<div class="composer-bar">([\s\S]*?)<\/main>/)?.[1];
+    assert.ok(toolbar);
+    const left = toolbar.match(/<div class="composer-left">([\s\S]*?)<\/div>/)?.[1];
+    const right = toolbar.match(/<div class="composer-right">([\s\S]*?)<\/div>/)?.[1];
+    const buttons = (text) => Array.from(text.matchAll(/<button [^>]*id="(\w+)"/g), (m) => m[1]);
+    assert.deepEqual(buttons(left), ["attachBtn", "projectChip", "modelChip"]);
+    assert.deepEqual(buttons(right), ["tokChip", "ctxChip", "sendBtn"]);
+    assert.match(left, /id="attachBtn"[^>]*aria-label="添加图片或文件"[^>]*><svg[^>]*><use href="#i-plus"/);
+    assert.match(left, /id="projectChip"[^>]*>\s*<svg[^>]*><use href="#i-folder-open"/);
+    assert.match(CSS, /#attachBtn\s*\{[^}]*border:\s*1px solid[^}]*border-radius:\s*50%/);
+    assert.doesNotMatch(HTML, /composer-hint|hintText|Enter 发送|已连接/);
+
+    const app = makeApp();
+    let opens = 0;
+    app.el.fileInput.addEventListener("click", () => { opens += 1; });
+    app.el.attachBtn.click();
+    assert.equal(opens, 1);
+  });
+
+  it("shows connection problems above the composer and hides the healthy status", () => {
+    assert.match(HTML, /id="statusHint" role="status"[^>]* hidden><\/div>\s*<div class="composer"/);
+    const app = makeApp();
+    const snapshot = { key: app.state.key, sessionFile: app.state.file, messages: [] };
+    app.applySnapshot(snapshot);
+    assert.ok(app.el.statusHint.hidden);
+    app.handleEvent({ type: "bridge_exit", intentional: false });
+    assert.equal(app.el.statusHint.hidden, false);
+    assert.match(app.el.statusHint.textContent, /进程已退出/);
+    app.applySnapshot(snapshot);
+    assert.ok(app.el.statusHint.hidden);
+    assert.equal(app.el.statusHint.textContent, "");
+  });
+
   it("restores both text and attachments when a normal send fails", async () => {
     const app = makeApp(async () => {
       throw new Error("网络断了");
@@ -267,15 +301,14 @@ describe("composer send recovery and queueing", () => {
 
     assert.equal(app.el.steerBtn, undefined);
     assert.equal(app.el.sendBtn.classList.contains("is-stop"), false);
-    assert.match(app.el.sendBtn.title, /排队/);
-    assert.match(app.el.hintText.textContent, /排队到下一轮/);
-    assert.match(app.el.hintText.textContent, /插入当前任务/);
+    assert.match(app.el.sendBtn.title, /排队到下一轮/);
+    assert.match(app.el.sendBtn.title, /插入当前任务/);
 
     app.el.input.value = "";
     app.updateSendState();
     assert.equal(app.el.sendBtn.classList.contains("is-stop"), true);
     assert.match(app.el.sendBtn.title, /停止/);
-    assert.doesNotMatch(app.el.hintText.textContent, /插入当前任务/);
+    assert.doesNotMatch(app.el.sendBtn.title, /插入当前任务/);
   });
 
   it("checks the encoded request size against the server limit before clearing the composer", () => {

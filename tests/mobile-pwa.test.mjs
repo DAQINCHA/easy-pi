@@ -79,7 +79,12 @@ describe("mobile PWA UI specification compliance", () => {
     assert.match(mobileBlock, /\.app\.sidebar-settling \.sidebar/);
     assert.match(mobileBlock, /html\.kb-open \.empty\s*\{\s*display:\s*none;/);
     assert.match(mobileBlock, /html\.kb-open \.composer-shell/);
-    assert.match(mobileBlock, /\.topbar \.nav-toggle,\s*\.topbar \.topbar-new-chat,\s*\.topbar \.topbar-more\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/);
+    assert.match(mobileBlock, /\.topbar \.nav-toggle,\s*\.topbar \.topbar-new-chat\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/);
+    assert.doesNotMatch(mobileBlock, /\.topbar-more/);
+    assert.match(mobileBlock, /#attachBtn\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/);
+    assert.match(mobileBlock, /#attachBtn::after[^{]*\{[^}]*inset:\s*-4px/);
+    assert.match(mobileBlock, /\.settings-menu \.tool-picker \.tool-options[^{]*\{[^}]*position:\s*static/);
+    assert.match(mobileBlock, /\.settings-menu\s*\{[^}]*overflow-y:\s*auto/);
     assert.match(mobileBlock, /\.thread\s*\{[^}]*padding-top:\s*calc\(var\(--mobile-topbar-h\) \+ env\(safe-area-inset-top\)\)/);
     assert.match(mobileBlock, /scroll-margin-top:\s*calc\(var\(--mobile-topbar-h\) \+ env\(safe-area-inset-top\) \+ 12px\)/);
     assert.match(mobileBlock, /html\[data-skin="aurora"\] \.bubble,\s*html\[data-skin="aurora"\] \.session-item\.active[^{]*\{[^}]*backdrop-filter:\s*none/);
