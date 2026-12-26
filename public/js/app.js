@@ -12,7 +12,7 @@ const EL_IDS = {
   searchPanel: "sidebarSearchPanel", searchClose: "sidebarSearchClose",
   newChat: "newChatBtn", brand: "brandHome", workspaceChip: "workspaceChip", workspaceName: "workspaceName",
   sidebarTools: "sidebarTools", teamWorkspaceName: "teamWorkspaceName", projectChip: "projectChip", projectName: "projectName",
-  menuBtn: "sidebarToggle", mobileNewChatBtn: "mobileNewChatBtn", title: "sessionTitle", brandVersion: "brandVersion",
+  menuBtn: "sidebarToggle", mobileNewChatBtn: "mobileNewChatBtn", title: "sessionTitle",
   regenerateTitleBtn: "regenerateTitleBtn",
   thread: "thread", messages: "messages", empty: "emptyState",
   suggestions: "suggestions", emptyPickBtn: "emptyPickBtn", toBottom: "toBottom",
@@ -1045,6 +1045,10 @@ async function switchToWorkspace(path) {
 /* header + composer chips                                             */
 /* ------------------------------------------------------------------ */
 
+function currentPiVersion() {
+  return state.piVersion === "unknown" ? "" : state.piVersion;
+}
+
 function updateHeader() {
   const title = sessionTitle();
   const button = el.regenerateTitleBtn;
@@ -1060,7 +1064,8 @@ function updateHeader() {
   button.setAttribute("aria-busy", String(busy));
   // 旧版 Mac 客户端只在窗口布局变化时重新测量可点击区域。
   if (layoutChanged && window.__easyPiShellLayout) window.dispatchEvent(new window.Event("resize"));
-  if (el.brandVersion) el.brandVersion.textContent = ("Pi " + state.piVersion).trim();
+  const version = currentPiVersion();
+  el.brand.title = version ? "Pi " + version : "";
   document.title = title + (state.workspaceLocked ? " · Easy Pi 团队空间" : " · Easy-Pi WebUI");
 }
 
@@ -4812,9 +4817,20 @@ function createSettingsMenu() {
   separator.className = "menu-sep";
   const logout = action("退出登录", null, logoutAuth);
   logout.classList.add("danger");
-  const entries = [archive, team, el.taskNotifications, theme.trigger, skin.trigger, logout];
+  const versionSeparator = document.createElement("div");
+  versionSeparator.className = "menu-sep";
+  const version = document.createElement("span");
+  const copyVersion = action("Pi", null, async () => {
+    el.sidebarTools.focus({ preventScroll: true });
+    try { await copyText(version.textContent); toast("版本号已复制"); }
+    catch { toast("复制失败，版本号为 " + version.textContent, "error"); }
+  });
+  copyVersion.title = "复制版本号";
+  copyVersion.classList.add("tool-version");
+  copyVersion.appendChild(version);
+  const entries = [archive, team, el.taskNotifications, theme.trigger, skin.trigger, logout, copyVersion];
   for (const entry of entries) entry.setAttribute("role", "menuitem");
-  for (const row of [archive, team, el.notificationPicker, theme.picker, skin.picker, separator, logout]) menu.appendChild(row);
+  for (const row of [archive, team, el.notificationPicker, theme.picker, skin.picker, separator, logout, versionSeparator, copyVersion]) menu.appendChild(row);
   el.menuLayer.appendChild(menu);
   el.notificationPicker.hidden = false;
   menu.addEventListener("keydown", (e) => {
@@ -4833,6 +4849,8 @@ function createSettingsMenu() {
     archive.hidden = !state.workspaceGroups;
     team.hidden = !state.guestWorkspacesEnabled;
     logout.hidden = separator.hidden = !state.authEnabled;
+    version.textContent = currentPiVersion();
+    copyVersion.hidden = versionSeparator.hidden = !version.textContent;
   }
   return { menu, entries, theme, skin, updateAccess };
 }
@@ -4879,15 +4897,18 @@ function syncNavToggle() {
   const open = sidebarVisible(), label = open ? "收起侧栏" : "展开侧栏";
   el.menuBtn.title = label; el.menuBtn.setAttribute("aria-label", label);
   el.menuBtn.setAttribute("aria-expanded", String(open));
-  // 手机抽屉会盖住顶栏，打开时把同一对按钮移到抽屉里。
-  const controls = el.menuBtn.parentElement, head = el.brand.parentElement;
-  if (controls && head) {
-    if (window.innerWidth <= 900 && open) {
-      if (controls.parentElement !== head) head.appendChild(controls);
-    } else if (controls.parentElement === head) el.title.closest(".topbar").prepend(controls);
+  // 网页始终复用同一组按钮。Mac 客户端自行摆放按钮，给窗口控制键留出空间。
+  const controls = el.menuBtn.parentElement;
+  const target = open ? el.brand.parentElement : el.title.closest(".topbar");
+  const focused = document.activeElement;
+  const move = controls && target && controls.parentElement !== target && !window.__easyPiShellLayout;
+  if (move) {
+    if (open) target.appendChild(controls);
+    else target.prepend(controls);
   }
   if (!open && !el.searchPanel.hidden) setSessionSearchOpen(false);
   syncSidebarAvailability();
+  if (move && controls.contains(focused)) focused.focus({ preventScroll: true });
 }
 function closeMobileSidebar() { el.app.classList.remove("sidebar-open"); beginSidebarToggle(); syncNavToggle(); }
 

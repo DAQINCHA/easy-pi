@@ -137,8 +137,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   background: var(--brand-tile); border: var(--border-width) solid var(--ink); display: block; filter: none;
 }
 .brand .brand-mark img, .brand-mark img { width: 100%; height: 100%; display: block; filter: brightness(0); }
-.brand-name { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
-.brand-version { margin-left: auto; padding-right: 2px; font-size: 10.5px; color: var(--text-4); white-space: nowrap; }
+.brand-name { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
 
 .new-chat {
   display: flex; align-items: center; justify-content: center; gap: 8px; position: relative;
@@ -866,6 +865,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .menu-label { display: flex; align-items: center; gap: 9px; padding: 7px 9px 4px; font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-4); }
 .settings-menu { width: 236px; overflow: visible; animation: rise .15s var(--ease); }
 .settings-menu .menu-item { min-height: 36px; }
+.settings-menu .menu-item.tool-version { font-size: 12px; font-variant-numeric: tabular-nums; }
+.menu-item.tool-version:not(:hover, :focus-visible) { color: var(--text-3); }
+.tool-version > span:last-child { min-width: 0; text-align: right; overflow-wrap: anywhere; }
 .settings-menu [aria-checked="false"] .check { visibility: hidden; }
 .tool-picker { position: relative; }
 .tool-value { font-size: 12px; color: var(--text-3); }
@@ -1785,8 +1787,14 @@ html[data-skin="codex"] .send[disabled] { background: var(--text-disabled); colo
 html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hover { background: var(--red); color: var(--on-danger); }
 
 @media screen and (min-width: 901px) {
-  html[data-skin="codex"] .topbar { min-height: calc(46px + env(safe-area-inset-top)); }
-  html[data-skin="codex"] .sidebar { padding-top: 10px; border-right: 0; }
+  .topbar { min-height: calc(46px + var(--sat)); padding-left: max(18px, var(--sal)); }
+  .app.sidebar-hidden .topbar { padding-left: max(8px, var(--sal)); gap: 26px; }
+  .sidebar { padding-top: var(--sat); }
+  .sidebar-head { flex: none; min-height: 46px; padding: 0 0 0 4px; margin: 0 -2px 8px 0; }
+  .sidebar-controls .icon-btn { width: 32px; height: 32px; }
+  /* Mac 客户端把按钮单独放在窗口控制键旁边。 */
+  .sidebar:has(> #menuBtn) { padding-top: 10px; }
+  html[data-skin="codex"] .sidebar { border-right: 0; }
   html[data-skin="codex"] .new-chat { height: 32px; }
   html[data-skin="codex"] .session-item { padding-block: 5px; }
   html[data-skin="codex"] .workspace { height: 38px; }
@@ -1867,7 +1875,6 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
   .topbar-right { gap: 6px; }
   .topbar-title { margin-right: 4px; }
   .sidebar-controls { gap: 8px; }
-  .sidebar-head .brand-version { max-width: 19%; overflow: hidden; text-overflow: ellipsis; }
   .sidebar-controls .icon-btn, .topbar .regenerate-title,
   .topbar .nav-toggle, .topbar .topbar-new-chat { position: relative; width: 36px; height: 36px; }
   .sidebar-controls .icon-btn::after, .topbar .regenerate-title::after,
