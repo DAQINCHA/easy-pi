@@ -979,6 +979,8 @@ textarea.field { height: auto; min-height: 110px; padding: 9px 11px; resize: ver
 .guest-status strong.online::before { background: var(--green); }
 .guest-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .guest-actions .btn:disabled { cursor: wait; opacity: .65; }
+.guest-confirm { flex: 1 0 100%; padding: 12px; border-radius: var(--radius); background: var(--bg-elev-2); color: var(--text-1); }
+.guest-confirm .guest-actions { justify-content: flex-end; }
 .guest-service-error { color: var(--red); font-size: 12.5px; overflow-wrap: anywhere; }
 .guest-service-error:empty { display: none; }
 .guest-hint { margin: 0 0 10px; color: var(--text-3); font-size: 12.5px; line-height: 1.6; }

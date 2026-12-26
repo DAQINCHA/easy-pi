@@ -5210,6 +5210,10 @@ async function openGuestSettingsModal(back) {
 function bindGuestService(card) {
   const status = card.querySelector("[data-service-status]");
   const toggle = card.querySelector("[data-service-toggle]");
+  const confirmPanel = card.querySelector("[data-service-confirm]");
+  const warning = confirmPanel.querySelector("[data-service-warning]");
+  const cancel = confirmPanel.querySelector("[data-service-cancel]");
+  const accept = confirmPanel.querySelector("[data-service-accept]");
   const error = card.querySelector("[data-service-error]");
   let serviceState;
   const labels = {
@@ -5232,21 +5236,47 @@ function bindGuestService(card) {
     if (pending) setTimeout(() => { if (el.modalLayer.contains(card)) void update(); }, 1000);
   }
 
+  // 内嵌网页可能不显示系统确认框，在团队管理中直接确认。
+  function showConfirmation(open) {
+    toggle.parentNode.hidden = open;
+    confirmPanel.hidden = !open;
+    if (open) cancel.focus();
+  }
+
+  function cancelChange() {
+    showConfirmation(false);
+    toggle.focus();
+  }
+
   toggle.addEventListener("click", () => {
-    if (toggle.disabled) return;
+    if (toggle.disabled || !confirmPanel.hidden) return;
     if (serviceState === "unavailable") return void update();
     const running = serviceState === "running";
-    const prompt = running
+    warning.textContent = running
       ? "关闭团队访问？所有团队成员将断开连接，正在运行的任务和待发队列会中断。团队密码、工作区和会话记录会保留。"
       : "开启团队访问？成员可以使用你的 Pi 配置和额度，读写文件并执行命令。请只向可信成员开放。";
-    if (window.confirm(prompt)) void update(running ? "stop" : "start");
+    accept.textContent = running ? "确认关闭" : "确认开启";
+    accept.className = running ? "btn danger" : "btn primary";
+    showConfirmation(true);
+  });
+  cancel.addEventListener("click", cancelChange);
+  card.addEventListener("keydown", (e) => {
+    if (confirmPanel.hidden || e.key !== "Escape" || e.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cancelChange();
+  });
+  accept.addEventListener("click", () => {
+    if (confirmPanel.hidden || toggle.disabled || !el.modalLayer.contains(card)) return;
+    showConfirmation(false);
+    void update(serviceState === "running" ? "stop" : "start");
   });
 
   async function update(action, message) {
     toggle.disabled = true;
     if (action) toggle.textContent = action === "start" ? "开启中…" : "关闭中…";
     status.classList.remove("online");
-    error.textContent = "";
+    error.textContent = message || "";
     status.textContent = action === "start" ? labels.starting : action === "stop" ? labels.stopping : "正在读取团队服务状态…";
     try {
       const result = await api("/api/guest-service", action ? { action } : undefined);
@@ -5267,7 +5297,11 @@ async function openGuestWorkspacesModal() {
   const accessHtml = access
     ? `<div class="guest-access"><div class="guest-status"><strong data-service-status role="status">正在读取团队服务状态…</strong><span>${guestAccessStatusLabel(access)}</span></div>` +
       `<div class="guest-actions"><button type="button" class="btn" id="guestSettingsBtn">${access.port ? "密码与地址" : "团队密码"}</button>` +
-      '<button type="button" class="btn" data-service-toggle disabled>开启访问</button></div></div><div class="guest-service-error" data-service-error role="alert"></div>'
+      '<button type="button" class="btn" data-service-toggle disabled>开启访问</button></div>' +
+      '<div class="guest-confirm" data-service-confirm hidden role="group" aria-labelledby="guestServiceWarning">' +
+      '<p id="guestServiceWarning" data-service-warning></p><div class="guest-actions">' +
+      '<button type="button" class="btn" data-service-cancel>取消</button><button type="button" class="btn" data-service-accept></button>' +
+      '</div></div></div><div class="guest-service-error" data-service-error role="alert"></div>'
     : "";
   const modal = openModal({
     title: "团队管理", className: "team-manage",

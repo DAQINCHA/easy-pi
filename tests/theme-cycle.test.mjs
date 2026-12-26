@@ -206,7 +206,7 @@ describe("settings menu appearance controls", () => {
     }
   });
 
-  it("opens team management, confirms each change and reads the service state independently of its password", async () => {
+  it("confirms changes in team management without a native dialog and reads service state independently of the password", async () => {
     const changes = [];
     const app = loadApp({ fetch: async (path, options) => {
       if (path === "/api/guest-workspaces") return jsonResponse({ items: [], guestAccess: { configured: true, port: 30143 } });
@@ -223,23 +223,69 @@ describe("settings menu appearance controls", () => {
     await new Promise((resolve) => setImmediate(resolve));
     const toggle = app.el.modalLayer.querySelector("[data-service-toggle]");
     const status = app.el.modalLayer.querySelector("[data-service-status]");
+    const panel = app.el.modalLayer.querySelector("[data-service-confirm]");
+    const cancel = panel.querySelector("[data-service-cancel]");
+    const accept = panel.querySelector("[data-service-accept]");
+    app.window.confirm = () => assert.fail("the embedded client cannot show native confirmation dialogs");
     assert.equal(status.textContent, "团队访问已关闭");
     assert.equal(toggle.textContent, "开启访问");
-    app.window.confirm = () => false;
+    assert.equal(panel.hidden, true);
+    toggle.click();
+    assert.equal(panel.hidden, false);
+    assert.match(panel.textContent, /可信成员/);
+    assert.equal(accept.textContent, "确认开启");
+    cancel.click();
+    assert.equal(panel.hidden, true);
+    assert.equal(toggle.parentNode.hidden, false);
+    assert.deepEqual(changes, []);
     toggle.click();
     assert.deepEqual(changes, []);
-    app.window.confirm = () => true;
-    toggle.click();
+    accept.click();
+    assert.equal(panel.hidden, true);
+    assert.equal(status.textContent, "正在开启团队访问…");
     assert.equal(toggle.disabled, true);
+    accept.click();
     toggle.click();
     await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(changes, ["start"]);
     assert.equal(status.textContent, "团队访问已开启");
     assert.equal(toggle.textContent, "关闭访问");
-    app.window.confirm = (message) => message.includes("中断");
     toggle.click();
+    assert.match(panel.textContent, /中断/);
+    assert.equal(accept.textContent, "确认关闭");
+    app.el.modalLayer.querySelector(".team-manage").emit("keydown", { key: "Escape" });
+    assert.equal(panel.hidden, true);
+    assert.deepEqual(changes, ["start"]);
+    toggle.click();
+    accept.click();
+    assert.equal(status.textContent, "正在关闭团队访问…");
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(changes, ["start", "stop"]);
     assert.equal(status.textContent, "团队访问已关闭");
+  });
+
+  it("shows the startup error in team management and lets the owner retry after refreshing status", async () => {
+    const message = "请先添加可用的团队工作区。";
+    const app = loadApp({ fetch: async (path, options) => {
+      if (path === "/api/guest-workspaces") return jsonResponse({ items: [], guestAccess: { port: 30143 } });
+      assert.equal(path, "/api/guest-service");
+      if (!options.body) return jsonResponse({ state: "stopped" });
+      return jsonResponse({ error: message }, { status: 409 });
+    } });
+    app.bindEvents();
+    app.state.guestWorkspacesEnabled = true;
+    app.el.sidebarTools.click();
+    app.state.menu.querySelectorAll("button").find((button) => button.textContent === "团队管理").click();
+    await new Promise((resolve) => setImmediate(resolve));
+    const toggle = app.el.modalLayer.querySelector("[data-service-toggle]");
+    toggle.click();
+    app.el.modalLayer.querySelector("[data-service-accept]").click();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(app.el.modalLayer.querySelector("[data-service-error]").textContent, message);
+    assert.equal(app.el.modalLayer.querySelector("[data-service-status]").textContent, "团队访问已关闭");
+    assert.equal(toggle.disabled, false);
+    toggle.click();
+    assert.equal(app.el.modalLayer.querySelector("[data-service-confirm]").hidden, false);
   });
 
   it("opens sidebar tools with Cmd/Ctrl+, and Escape backs out one level at a time", () => {
