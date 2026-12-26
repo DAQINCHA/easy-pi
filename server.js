@@ -40,7 +40,7 @@ const MIME = {
 };
 
 const SAFE_WITHOUT_WORKSPACE = new Set([
-  "/api/auth/status", "/api/auth/login", "/api/auth/logout", "/api/bootstrap",
+  "/api/auth/status", "/api/auth/login", "/api/bootstrap",
   "/api/sessions", "/api/session-events", "/api/workspace", "/api/workspace/pick",
   "/api/workspace/list", "/api/templates", "/api/workspace/allowed", "/api/guest-workspaces",
   "/api/guest-settings", "/api/session-image",
@@ -519,11 +519,6 @@ async function handleApi(req, res, url) {
     }
     auth.clearFailures(req);
     return json(res, 200, { ok: true, enabled: true }, { "set-cookie": auth.loginCookie(req) });
-  }
-  if (req.method === "POST" && path === "/api/auth/logout") {
-    if (rejectUnsafePost(req, res, path)) return;
-    const cookie = guestRuntimeAuth ? guestRuntimeAuth.logoutCookie(req) : auth.logoutCookie(req);
-    return json(res, 200, { ok: true }, { "set-cookie": cookie });
   }
   if (!isRequestAuthenticated(req)) {
     const disabled = Boolean(guestRuntimeAuth?.isDisabled());

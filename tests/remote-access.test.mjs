@@ -172,7 +172,7 @@ describe("optional password auth and remote HTTP endpoints", () => {
     }
   });
 
-  it("issues HttpOnly cookie on login, honors Secure behind HTTPS proxy, and supports logout", async () => {
+  it("issues an expiring HttpOnly cookie on login and honors Secure behind an HTTPS proxy", async () => {
     const bad = await fetch(server.base + "/api/auth/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -190,6 +190,7 @@ describe("optional password auth and remote HTTP endpoints", () => {
     const setCookieHttp = loginHttp.headers.get("set-cookie") || "";
     assert.match(setCookieHttp, /easy_pi_auth=/);
     assert.match(setCookieHttp, /HttpOnly/i);
+    assert.match(setCookieHttp, /Max-Age=[1-9]\d*/i);
     assert.doesNotMatch(setCookieHttp, /;\s*Secure/i);
 
     const cookie = cookiePair(setCookieHttp);
@@ -252,15 +253,6 @@ describe("optional password auth and remote HTTP endpoints", () => {
       headers: { authorization: "Bearer " + PASSWORD },
     });
     assert.deepEqual(await bearerRes.json(), { enabled: true, authenticated: true });
-
-    // Logout clears cookie
-    const logoutRes = await fetch(server.base + "/api/auth/logout", {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({}),
-    });
-    assert.equal(logoutRes.status, 200);
-    assert.match(logoutRes.headers.get("set-cookie") || "", /Max-Age=0/i);
   });
 
   it("rate-limits repeated wrong passwords per client IP", async () => {
@@ -397,6 +389,15 @@ describe("guest password management and cross-process live reload", () => {
     assert.equal(gLogin1.status, 200);
     const guestCookie1 = cookiePair(gLogin1.headers.get("set-cookie"));
     assert.equal((await fetch(guestServer.base + "/api/bootstrap", { headers: { cookie: guestCookie1 } })).status, 200);
+
+    // 旧页面发出的退出请求不能再清除主服务或团队空间的登录凭据。
+    for (const [server, cookie] of [[ownerServer, ownerCookie], [guestServer, guestCookie1]]) {
+      const removed = await fetch(server.base + "/api/auth/logout", {
+        method: "POST", headers: { "content-type": "application/json", cookie }, body: "{}",
+      });
+      assert.equal(removed.status, 404);
+      assert.equal(removed.headers.has("set-cookie"), false);
+    }
 
     // Guest cannot reach owner guest-settings endpoint
     assert.equal((await fetch(guestServer.base + "/api/guest-settings", { headers: { cookie: guestCookie1 } })).status, 404);

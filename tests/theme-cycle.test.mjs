@@ -193,6 +193,7 @@ describe("settings menu appearance controls", () => {
       assert.ok(!app.el.sidebarTools.hidden);
       app.el.sidebarTools.click();
       assert.ok(app.el.menuLayer.contains(app.el.notificationPicker));
+      assert.doesNotMatch(app.state.menu.textContent, /退出登录/);
       const rows = app.state.menu.children.filter((row) => !row.hidden);
       const labels = rows.map((row) => {
         if (row === app.el.notificationPicker) return "任务通知";

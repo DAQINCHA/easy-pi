@@ -39,7 +39,7 @@ const state = {
   workspace: "", needsWorkspace: false, workspaceError: "", canNativePick: false,
   workspaceLocked: false, allowedWorkspaces: [], accessRoots: null, guestWorkspacesEnabled: false,
   workspaceGroups: null, teamWorkspaces: [], defaultWorkspace: "", switching: false, opening: 0,
-  authEnabled: false, authModalOpen: false, piVersion: "",
+  authModalOpen: false, piVersion: "",
   sessions: [], sessionsLimit: 80, sessionsHasMore: false,
   messages: [], forkMessages: [], forkBusy: false, pendingEdit: null,
   turnFiles: new Map(), turnSummary: null, turnSummaryOpen: false, replaying: false,
@@ -202,7 +202,6 @@ async function api(path, body, opts = {}) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     if (response.status === 401 && data?.code === "auth_required") {
-      state.authEnabled = true;
       if (!opts.skipAuthPrompt && !state.authModalOpen) {
         closeEventStreams();
         openAuthModal({ team: Boolean(data?.team), disabled: Boolean(data?.disabled), onAuthenticated: () => { writeSessionFlag(PWA_ALIVE_KEY, "1"); location.reload(); } });
@@ -4487,17 +4486,12 @@ function openAuthModal({ onAuthenticated, disabled = false, team = state.workspa
     submitting = true; errBox.hidden = true; btn.disabled = true; btn.textContent = "登录中…";
     try {
       await api("/api/auth/login", { password: input.value }, { skipAuthPrompt: true });
-      state.authEnabled = true; modal.close(); onAuthenticated?.();
+      modal.close(); onAuthenticated?.();
     } catch (e) { errBox.textContent = e.message || "登录失败"; errBox.hidden = false; input.focus(); input.select(); }
     finally { submitting = false; if (document.body.contains(btn)) { btn.disabled = false; btn.textContent = "登录"; } }
   }
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); void submit(); } });
   input.focus();
-}
-
-async function logoutAuth() {
-  try { await api("/api/auth/logout", {}, { skipAuthPrompt: true }); } catch { /* ignore */ }
-  closeEventStreams(); openAuthModal({ onAuthenticated: () => location.reload() });
 }
 
 async function regenerateTitle() {
@@ -4813,10 +4807,6 @@ function createSettingsMenu() {
   const skin = appearancePicker("skinOptions", "皮肤", SKINS, applySkin);
   theme.select(themePreference(document.documentElement.dataset.mode));
   skin.select(currentSkin());
-  const separator = document.createElement("div");
-  separator.className = "menu-sep";
-  const logout = action("退出登录", null, logoutAuth);
-  logout.classList.add("danger");
   const versionSeparator = document.createElement("div");
   versionSeparator.className = "menu-sep";
   const version = document.createElement("span");
@@ -4828,9 +4818,9 @@ function createSettingsMenu() {
   copyVersion.title = "复制版本号";
   copyVersion.classList.add("tool-version");
   copyVersion.appendChild(version);
-  const entries = [archive, team, el.taskNotifications, theme.trigger, skin.trigger, logout, copyVersion];
+  const entries = [archive, team, el.taskNotifications, theme.trigger, skin.trigger, copyVersion];
   for (const entry of entries) entry.setAttribute("role", "menuitem");
-  for (const row of [archive, team, el.notificationPicker, theme.picker, skin.picker, separator, logout, versionSeparator, copyVersion]) menu.appendChild(row);
+  for (const row of [archive, team, el.notificationPicker, theme.picker, skin.picker, versionSeparator, copyVersion]) menu.appendChild(row);
   el.menuLayer.appendChild(menu);
   el.notificationPicker.hidden = false;
   menu.addEventListener("keydown", (e) => {
@@ -4848,7 +4838,6 @@ function createSettingsMenu() {
   function updateAccess() {
     archive.hidden = !state.workspaceGroups;
     team.hidden = !state.guestWorkspacesEnabled;
-    logout.hidden = separator.hidden = !state.authEnabled;
     version.textContent = currentPiVersion();
     copyVersion.hidden = versionSeparator.hidden = !version.textContent;
   }
@@ -5850,7 +5839,7 @@ async function loadAppAfterAuth() {
       accessRoots: Array.isArray(boot.accessRoots) ? boot.accessRoots : null,
       allowedWorkspaces: Array.isArray(boot.allowedWorkspaces) ? boot.allowedWorkspaces : [],
       guestWorkspacesEnabled: !boot.workspaceLocked && Boolean(boot.guestWorkspacesEnabled),
-      canNativePick: Boolean(boot.canNativePick), authEnabled: Boolean(boot.authEnabled),
+      canNativePick: Boolean(boot.canNativePick),
       piVersion: boot.piVersion || "", sessions: applySessionList(boot.sessions || []), sessionsHasMore: Boolean(boot.hasMore),
       sessionGroups: projects ? null : boot.sessionGroups,
     });
@@ -5874,7 +5863,7 @@ async function loadAppAfterAuth() {
     else if (existing) await openSession(existing.file, { lazy: false }); else await newSession();
   } catch (e) {
     if (e?.status === 401 && e?.data?.code === "auth_required") {
-      state.authEnabled = true; closeEventStreams(); syncConnectionHint("等待登录");
+      closeEventStreams(); syncConnectionHint("等待登录");
       return openAuthModal({ team: Boolean(e?.data?.team), disabled: Boolean(e?.data?.disabled), onAuthenticated: () => void loadAppAfterAuth() });
     }
     state.bootFailed = true;
