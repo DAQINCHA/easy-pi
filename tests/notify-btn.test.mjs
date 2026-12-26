@@ -63,7 +63,8 @@ describe("completion notification settings", () => {
     assert.equal(app.localStorage.getItem("piwebui.notify"), "1");
     assert.equal(app.notifyEnabled(), true);
     sidebarTools.click();
-    assert.ok(notificationOptions.hidden && notificationPicker.hidden);
+    assert.ok(notificationOptions.hidden && notificationPicker.closest(".settings-menu").hidden);
+    assert.ok(app.el.menuLayer.contains(notificationPicker), "closing tools must keep notification controls mounted");
     assert.equal(taskNotifications.getAttribute("aria-expanded"), "false");
     sidebarTools.click();
     taskNotifications.click();

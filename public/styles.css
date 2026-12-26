@@ -384,8 +384,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   transition: background .16s var(--ease), border-color .16s var(--ease);
 }
 .workspace:hover { background: var(--paper); border-color: var(--ink); }
-#sidebarTools.compact { flex: 0 0 44px; justify-content: center; }
-#sidebarTools.compact :is(.ws-text, .ws-caret) { display: none; }
 .ws-icon { display: grid; place-items: center; color: var(--text-3); flex: none; }
 .ws-icon svg { width: 16px; height: 16px; }
 .ws-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; overflow: hidden; }
@@ -402,6 +400,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .sidebar-controls { display: flex; align-items: center; gap: 4px; flex: none; }
 .icon-btn:hover, .search-toggle[aria-expanded="true"] { background: var(--bg-hover); color: var(--accent-fg); }
 .icon-btn svg { width: 17px; height: 17px; }
+#sidebarTools { width: 36px; height: 36px; }
+#sidebarTools svg { width: 18px; height: 18px; }
+#sidebarTools:is(:focus-visible, [aria-expanded="true"]) { background: var(--bg-hover); color: var(--accent-fg); }
 
 /* ------------------------------ main ------------------------------ */
 .main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-chat); }
@@ -863,8 +864,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   animation: pop .16s var(--ease);
 }
 .menu-label { display: flex; align-items: center; gap: 9px; padding: 7px 9px 4px; font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--text-4); }
-.settings-menu { width: 236px; overflow: visible; }
+.settings-menu { width: 236px; overflow: visible; animation: rise .15s var(--ease); }
 .settings-menu .menu-item { min-height: 36px; }
+.settings-menu [aria-checked="false"] .check { visibility: hidden; }
 .tool-picker { position: relative; }
 .tool-value { font-size: 12px; color: var(--text-3); }
 .tool-caret { flex: none; width: 13px; height: 13px; margin-left: -4px; }
@@ -874,6 +876,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .tool-options {
   z-index: 1; bottom: -6px; left: calc(100% + 10px); min-width: 0; width: 164px;
   max-height: calc(100dvh - var(--sat) - var(--sab) - 240px); overscroll-behavior: contain;
+  animation: fade .12s var(--ease);
 }
 .mi-ico { display: grid; place-items: center; width: 16px; height: 16px; color: var(--text-4); flex: none; }
 .mi-ico svg, .mi-ico img { width: 15px; height: 15px; display: block; }
@@ -1957,6 +1960,8 @@ html[data-skin="codex"] .send.is-stop, html[data-skin="codex"] .send.is-stop:hov
 }
 
 @media screen and (max-width: 720px), screen and (hover: none), screen and (max-height: 520px) {
+  #sidebarTools { width: 44px; height: 44px; }
+  #sidebarTools svg { width: 20px; height: 20px; }
   .settings-menu {
     width: min(300px, calc(100vw - 32px - var(--sal) - var(--sar)));
     overflow-y: auto; overscroll-behavior: contain;

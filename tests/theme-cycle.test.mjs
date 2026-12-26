@@ -124,14 +124,15 @@ describe("settings menu appearance controls", () => {
     assert.ok(menu.contains(app.el.notificationPicker));
     const mode = menu.querySelector('[aria-controls="themeOptions"]');
     const skin = menu.querySelector('[aria-controls="skinOptions"]');
-    assert.equal(mode.textContent.trim(), "明暗模式深色");
+    assert.equal(mode.textContent.trim(), "外观深色");
     assert.equal(skin.textContent.trim(), "皮肤单色反差");
     assert.match(CSS, /\.settings-menu\s*\{[^}]*overflow:\s*visible/);
     assert.match(CSS, /\.tool-options\s*\{[^}]*left:\s*calc\(100% \+ \d+px\)/);
     const modes = mode.parentNode.querySelector(".tool-options");
     const skins = skin.parentNode.querySelector(".tool-options");
     assert.ok(modes.hidden && skins.hidden);
-    assert.deepEqual(modes.querySelectorAll("button").map((n) => n.textContent.trim()), ["浅色", "深色", "跟随系统"]);
+    assert.equal(modes.getAttribute("aria-label"), "外观");
+    assert.deepEqual(modes.querySelectorAll("button").map((n) => n.textContent.trim()), ["跟随系统", "浅色", "深色"]);
     assert.deepEqual(skins.querySelectorAll("button").map((n) => n.textContent.trim()),
       ["简约灰阶", "单色反差", "赭红纸本", "赛博终端", "蓝调海盐", "极光玻璃", "薄荷陶瓷"]);
     assert.equal(modes.querySelector('[aria-checked="true"]').textContent.trim(), "深色");
@@ -148,13 +149,40 @@ describe("settings menu appearance controls", () => {
     assert.ok(app.el.menuLayer.hidden);
     app.el.sidebarTools.click();
     const reopened = app.el.menuLayer.querySelector('[aria-controls="skinOptions"]');
+    assert.equal(reopened, skin, "the picker should be reused");
+    assert.equal(mode.textContent.trim(), "外观浅色");
+    assert.equal(modes.querySelector('[aria-checked="true"]').textContent.trim(), "浅色");
     reopened.parentNode.emit("pointerenter", { pointerType: "mouse" });
     assert.equal(reopened.getAttribute("aria-expanded"), "true");
     reopened.parentNode.querySelectorAll("button").find((n) => n.textContent.trim() === "极光玻璃").click();
     assert.equal(app.document.documentElement.dataset.skin, "aurora");
   });
 
-  it("keeps tools beside the workspace switcher in team space and limits team management to the main service", () => {
+  it("keeps the prebuilt tools menu separate from slash command selection", () => {
+    const app = loadApp();
+    app.bindEvents();
+    const menu = app.el.menuLayer.querySelector(".settings-menu");
+    assert.ok(menu.hidden);
+    assert.match(CSS, /\.settings-menu\s*\{[^}]*animation:\s*rise\b/);
+    app.el.sidebarTools.click();
+    assert.equal(app.state.menu, menu);
+    assert.equal(menu.hidden, false);
+    app.el.sidebarTools.click();
+    assert.equal(menu.hidden, true);
+
+    app.state.commands = [{ name: "alpha" }, { name: "beta" }];
+    app.el.input.value = "/";
+    app.el.input.emit("input");
+    app.el.input.emit("keydown", { key: "ArrowDown" });
+    app.el.input.emit("keydown", { key: "Enter" });
+    assert.equal(app.el.input.value, "/beta ");
+    assert.ok(app.el.menuLayer.hidden);
+    app.el.sidebarTools.click();
+    assert.equal(app.state.menu, menu);
+    assert.equal(menu.hidden, false);
+  });
+
+  it("orders visible tools in both services and keeps team management on the main service", () => {
     const app = loadApp();
     app.bindEvents();
     for (const main of [true, false]) {
@@ -162,12 +190,17 @@ describe("settings menu appearance controls", () => {
       app.applySnapshot({ key: app.state.key, messages: [] });
       assert.equal(app.el.projectChip.hidden, !main);
       assert.equal(app.el.workspaceChip.hidden, main);
-      assert.equal(app.el.sidebarTools.classList.contains("compact"), !main);
       assert.ok(!app.el.sidebarTools.hidden);
       app.el.sidebarTools.click();
       assert.ok(app.el.menuLayer.contains(app.el.notificationPicker));
-      assert.equal(app.el.menuLayer.textContent.includes("团队管理"), main);
-      assert.equal(app.el.menuLayer.textContent.includes("已归档"), main);
+      const rows = app.state.menu.children.filter((row) => !row.hidden);
+      const labels = rows.map((row) => {
+        if (row === app.el.notificationPicker) return "任务通知";
+        return row.querySelector(".grow").textContent;
+      });
+      assert.deepEqual(labels, main
+        ? ["已归档", "团队管理", "任务通知", "外观", "皮肤"]
+        : ["任务通知", "外观", "皮肤"]);
       app.el.sidebarTools.click();
     }
   });
@@ -179,6 +212,10 @@ describe("settings menu appearance controls", () => {
     assert.match(btn[0], /aria-haspopup="menu"/);
     assert.match(btn[0], /aria-expanded="false"/);
     assert.match(btn[0], /#i-settings/);
+    assert.match(btn[0], /aria-label="工具与设置"/);
+    assert.match(btn[0], /title="工具与设置"/);
+    assert.doesNotMatch(btn[0], /ws-caret|#i-down|>工具与设置</);
+    assert.match(CSS, /#sidebarTools\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px;/);
     assert.doesNotMatch(HTML.match(/<header class="topbar">[\s\S]*?<\/header>/)[0], /taskNotifications|#i-dots/);
     assert.doesNotMatch(HTML + JS, /settingsBtn/);
     assert.equal(HTML.match(/id="taskNotifications"/g)?.length, 1);
@@ -198,7 +235,7 @@ describe("settings menu appearance controls", () => {
     app.document.emit("keydown", { key: "Escape" });
     assert.equal(app.el.menuLayer.hidden, true);
     app.document.emit("keydown", { key: ",", ctrlKey: true });
-    assert.ok(app.el.menuLayer.querySelector(".settings-menu"));
+    assert.equal(app.el.menuLayer.querySelector(".settings-menu").hidden, false);
 
     assert.doesNotMatch(JS, /themeBtn|openAppearanceMenu/);
     assert.doesNotMatch(HTML, /themeBtn|openAppearanceMenu/);

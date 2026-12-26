@@ -55,7 +55,7 @@ const state = {
   search: { results: null, scanned: 0, total: 0, truncated: false, loading: false, error: "" },
   searchSeq: 0, searchTimer: 0, searchAbort: null, scrollBeforeSearch: 0,
   sessionGroups: null, collapsedGroups: new Set(["archived"]), fullGroups: new Set(),
-  menuAnchor: null, es: null, statusEs: null, statusRefreshTimer: 0, runtime: new Map(), lastSeq: 0,
+  menu: null, menuAnchor: null, es: null, statusEs: null, statusRefreshTimer: 0, runtime: new Map(), lastSeq: 0,
   streamGraceTimer: 0, streamRetryTimer: 0, streamRetryCount: 0, streamNeedsResume: false,
   statusRetryTimer: 0, statusRetryCount: 0, statusNeedsResume: false, lastHiddenAt: 0, bootFailed: false,
   pwaResetting: false, pendingTaskVisit: null,
@@ -734,7 +734,6 @@ function suppressListFade() {
 function updateWorkspace() {
   const main = Boolean(state.workspaceGroups);
   const label = workspaceLabel(state.workspace);
-  el.sidebarTools.classList.toggle("compact", !main);
   el.projectChip.hidden = !main;
   el.workspaceChip.hidden = main;
   el.workspaceName.textContent = state.workspaceLocked ? "团队空间" : label;
@@ -3610,12 +3609,12 @@ function updateSlash() {
   if (!menu.length) { if (state.slash) closeSlash(); return; }
   openMenu(el.composer, menu, { align: "left", preferUp: true });
   state.slash = { index: 0 };
-  el.menuLayer.querySelector(".menu-item")?.classList.add("active");
+  state.menu.querySelector(".menu-item")?.classList.add("active");
 }
 
 function moveSlash(delta) {
   if (!state.slash) return;
-  const btns = [...el.menuLayer.querySelectorAll(".menu-item")];
+  const btns = [...state.menu.querySelectorAll(".menu-item")];
   if (!btns.length) return;
   state.slash.index = (state.slash.index + delta + btns.length) % btns.length;
   btns.forEach((b, i) => b.classList.toggle("active", i === state.slash.index));
@@ -3623,27 +3622,33 @@ function moveSlash(delta) {
 }
 function chooseSlash() {
   if (!state.slash) return false;
-  el.menuLayer.querySelectorAll(".menu-item")[state.slash.index]?.click();
+  state.menu.querySelectorAll(".menu-item")[state.slash.index]?.click();
   return true;
 }
 
 function closeMenu() {
   if (state.menuAnchor === el.sidebarTools) {
+    state.menu.scrollTop = 0;
     setToolPicker(null);
-    // 通知开关在菜单关闭时仍需同步系统权限和其他标签页的设置。
-    el.notificationPicker.hidden = true;
-    document.body.appendChild(el.notificationPicker);
+    state.menu.hidden = true;
+  } else {
+    state.menu?.remove();
   }
   if (state.menuAnchor?.getAttribute("aria-haspopup") === "menu") state.menuAnchor.setAttribute("aria-expanded", "false");
-  el.menuLayer.hidden = true; el.menuLayer.innerHTML = ""; el.menuLayer.onclick = null;
-  state.menuAnchor = null; if (state.slash) state.slash = null;
+  el.menuLayer.hidden = true; el.menuLayer.onclick = null;
+  state.menu = null; state.menuAnchor = null; state.slash = null;
+}
+
+function showMenu(anchor, menu) {
+  state.menu = menu;
+  state.menuAnchor = anchor;
+  if (anchor?.getAttribute("aria-haspopup") === "menu") anchor.setAttribute("aria-expanded", "true");
+  el.menuLayer.hidden = false;
+  menu.hidden = false;
 }
 
 function openMenu(anchor, items, options = {}) {
   closeMenu();
-  state.menuAnchor = anchor;
-  if (anchor?.getAttribute("aria-haspopup") === "menu") anchor.setAttribute("aria-expanded", "true");
-  el.menuLayer.hidden = false;
   const menu = document.createElement("div");
   menu.className = "menu" + (options.className ? " " + options.className : "");
   if (options.html) menu.innerHTML = options.html;
@@ -3651,11 +3656,6 @@ function openMenu(anchor, items, options = {}) {
     const list = menu.querySelector(".menu-list") || menu;
     for (const item of items) {
       if (!item) continue;
-      if (item.picker) {
-        list.appendChild(item.picker);
-        item.picker.hidden = false;
-        continue;
-      }
       if (item.sep) { const d = document.createElement("div"); d.className = "menu-sep"; list.appendChild(d); continue; }
       if (item.labelOnly) {
         const d = document.createElement("div"); d.className = "menu-label";
@@ -3687,6 +3687,7 @@ function openMenu(anchor, items, options = {}) {
     }
   }
   el.menuLayer.appendChild(menu);
+  showMenu(anchor, menu);
 
   const rect = anchor.getBoundingClientRect();
   if (options.matchAnchorWidth) menu.style.width = Math.round(rect.width) + "px";
@@ -3702,13 +3703,7 @@ function openMenu(anchor, items, options = {}) {
   const w = menu.offsetWidth, h = menu.offsetHeight;
   const sL = inset("--sal"), sR = inset("--sar");
   menu.style.left = Math.round(clamp(options.align === "right" ? rect.right - w : rect.left, vpL + sL + 8, Math.max(vpL + sL + 8, vpL + vpW - w - sR - 8))) + "px";
-  if (options.growUp && up >= 140) {
-    // 手机内联展开二级菜单时，底边保持在入口上方。
-    menu.style.bottom = Math.round(window.innerHeight - rect.top + 6) + "px";
-    menu.style.maxHeight = up + "px";
-  } else {
-    menu.style.top = Math.round(clamp(preferUp ? rect.top - h - 6 : rect.bottom + 6, minT, Math.max(minT, maxB - h))) + "px";
-  }
+  menu.style.top = Math.round(clamp(preferUp ? rect.top - h - 6 : rect.bottom + 6, minT, Math.max(minT, maxB - h))) + "px";
   el.menuLayer.onclick = (e) => { if (e.target === el.menuLayer) closeMenu(); };
   return menu;
 }
@@ -4617,7 +4612,11 @@ function showUiDialog(req) {
 /* ------------------------------------------------------------------ */
 
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
-const THEME_LABELS = { light: "浅色", dark: "深色", system: "跟随系统" };
+const THEMES = [
+  { id: "system", label: "跟随系统", icon: "monitor" },
+  { id: "light", label: "浅色", icon: "sun" },
+  { id: "dark", label: "深色", icon: "moon" },
+];
 const themePreference = (m) => (m === "light" || m === "system" ? m : "dark");
 const resolvedTheme = (m) => (m === "system" ? (systemTheme.matches ? "dark" : "light") : m === "light" ? "light" : "dark");
 
@@ -4648,6 +4647,7 @@ function applyTheme(mode) {
   document.documentElement.dataset.theme = resolvedTheme(next);
   document.documentElement.dataset.mode = next;
   store.set("piwebui.theme", next);
+  settingsMenu?.theme.select(next);
   syncThemeColor();
 }
 
@@ -4655,6 +4655,7 @@ function applySkin(id) {
   const skin = resolveSkinId(id);
   document.documentElement.dataset.skin = skin;
   store.set("piwebui.skin", skin);
+  settingsMenu?.skin.select(skin);
   syncThemeColor();
 }
 
@@ -4748,7 +4749,7 @@ function bindToolPicker(picker, trigger, panel) {
   });
 }
 
-function appearancePicker(id, label, icon, options, current, apply) {
+function appearancePicker(id, label, options, apply) {
   const picker = document.createElement("div");
   picker.className = "tool-picker";
   const trigger = document.createElement("button");
@@ -4756,48 +4757,70 @@ function appearancePicker(id, label, icon, options, current, apply) {
   trigger.setAttribute("aria-controls", id);
   trigger.setAttribute("aria-expanded", "false");
   trigger.setAttribute("aria-haspopup", "menu");
-  trigger.innerHTML = `<span class="mi-ico">${ICON(icon)}</span><span class="grow">${label}</span>` +
-    `<span class="tool-value">${options.find((opt) => opt.id === current).label}</span><svg class="tool-caret" aria-hidden="true"><use href="#i-right"/></svg>`;
+  trigger.innerHTML = `<span class="mi-ico"></span><span class="grow">${label}</span>` +
+    '<span class="tool-value"></span><svg class="tool-caret" aria-hidden="true"><use href="#i-right"/></svg>';
   const panel = document.createElement("div");
   panel.id = id; panel.className = "menu tool-options"; panel.hidden = true;
   panel.setAttribute("role", "menu"); panel.setAttribute("aria-label", label);
-  for (const option of options) {
-    const active = option.id === current;
+  const buttons = options.map((option) => {
     const button = document.createElement("button");
-    button.type = "button"; button.className = "menu-item" + (active ? " active" : "");
-    button.setAttribute("role", "menuitemradio"); button.setAttribute("aria-checked", String(active));
-    button.innerHTML = `<span class="grow">${option.label}</span>` + (active ? `<span class="check">${ICON("check")}</span>` : "");
+    button.type = "button"; button.className = "menu-item";
+    button.setAttribute("role", "menuitemradio");
+    button.innerHTML = `<span class="grow">${option.label}</span><span class="check">${ICON("check")}</span>`;
     button.addEventListener("click", () => { closeMenu(); apply(option.id); el.sidebarTools.focus(); });
     panel.appendChild(button);
-  }
+    return button;
+  });
   picker.appendChild(trigger); picker.appendChild(panel);
   bindToolPicker(picker, trigger, panel);
-  return picker;
+  let selected;
+  function select(current) {
+    if (selected === current) return;
+    selected = current;
+    const choice = options.find((option) => option.id === current);
+    trigger.querySelector(".mi-ico").innerHTML = ICON(choice.icon || "shirt");
+    trigger.querySelector(".tool-value").textContent = choice.label;
+    buttons.forEach((button, index) => {
+      const active = options[index] === choice;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-checked", String(active));
+    });
+  }
+  return { picker, trigger, select };
 }
 
-function openSettingsMenu(focus = false) {
-  if (state.menuAnchor === el.sidebarTools) return closeMenu();
-  if (!sidebarVisible()) toggleSidebar();
-  const mode = themePreference(document.documentElement.dataset.mode);
-  const modes = Object.entries(THEME_LABELS).map(([id, label]) => ({ id, label }));
-  const modeIcon = mode === "light" ? "sun" : mode === "dark" ? "moon" : "monitor";
-  const menu = openMenu(el.sidebarTools, [
-    state.workspaceGroups && { label: "已归档", icon: "archive", onClick: openArchiveModal },
-    state.guestWorkspacesEnabled && { label: "团队管理", icon: "folder", onClick: openGuestWorkspacesModal },
-    (state.workspaceGroups || state.guestWorkspacesEnabled) && { sep: true },
-    { picker: el.notificationPicker },
-    { picker: appearancePicker("themeOptions", "明暗模式", modeIcon, modes, mode, applyTheme) },
-    { picker: appearancePicker("skinOptions", "皮肤", "shirt", SKINS, currentSkin(), applySkin) },
-    ...(state.authEnabled ? [{ sep: true }, { label: "退出登录", danger: true, onClick: () => void logoutAuth() }] : []),
-  ], { preferUp: true, growUp: true, className: "settings-menu" });
+// 和通知开关一起常驻菜单层，避免每次点击都创建按钮、绑定事件并测量整张菜单。
+function createSettingsMenu() {
+  const menu = document.createElement("div");
+  menu.id = "settingsMenu"; menu.className = "menu settings-menu"; menu.hidden = true;
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", "工具与设置");
-  const entries = [...menu.querySelectorAll(".menu-item")].filter((item) => !item.closest(".tool-options"));
+  function action(label, icon, run) {
+    const button = document.createElement("button");
+    button.type = "button"; button.className = "menu-item";
+    button.innerHTML = (icon ? `<span class="mi-ico">${ICON(icon)}</span>` : "") + `<span class="grow">${label}</span>`;
+    button.addEventListener("click", () => { closeMenu(); run(); });
+    return button;
+  }
+  const archive = action("已归档", "archive", openArchiveModal);
+  const team = action("团队管理", "folder", openGuestWorkspacesModal);
+  const theme = appearancePicker("themeOptions", "外观", THEMES, applyTheme);
+  const skin = appearancePicker("skinOptions", "皮肤", SKINS, applySkin);
+  theme.select(themePreference(document.documentElement.dataset.mode));
+  skin.select(currentSkin());
+  const separator = document.createElement("div");
+  separator.className = "menu-sep";
+  const logout = action("退出登录", null, logoutAuth);
+  logout.classList.add("danger");
+  const entries = [archive, team, el.taskNotifications, theme.trigger, skin.trigger, logout];
   for (const entry of entries) entry.setAttribute("role", "menuitem");
+  for (const row of [archive, team, el.notificationPicker, theme.picker, skin.picker, separator, logout]) menu.appendChild(row);
+  el.menuLayer.appendChild(menu);
+  el.notificationPicker.hidden = false;
   menu.addEventListener("keydown", (e) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     const panel = e.target.closest(".tool-options");
-    const buttons = panel ? [...panel.querySelectorAll("button, input")].filter((b) => !b.disabled) : entries;
+    const buttons = panel ? [...panel.querySelectorAll("button, input")].filter((b) => !b.disabled) : entries.filter((b) => !b.hidden);
     if (!buttons.length) return;
     e.preventDefault();
     const step = e.key === "ArrowDown" ? 1 : -1;
@@ -4806,7 +4829,29 @@ function openSettingsMenu(focus = false) {
   menu.addEventListener("focusout", (e) => {
     if (e.relatedTarget && !menu.contains(e.relatedTarget) && e.relatedTarget !== el.sidebarTools) closeMenu();
   });
-  if (focus) entries[0]?.focus();
+  function updateAccess() {
+    archive.hidden = !state.workspaceGroups;
+    team.hidden = !state.guestWorkspacesEnabled;
+    logout.hidden = separator.hidden = !state.authEnabled;
+  }
+  return { menu, entries, theme, skin, updateAccess };
+}
+
+let settingsMenu;
+function openSettingsMenu(focus = false) {
+  if (state.menuAnchor === el.sidebarTools) return closeMenu();
+  if (!sidebarVisible()) toggleSidebar();
+  const { left, top } = el.sidebarTools.getBoundingClientRect();
+  const viewportTop = window.visualViewport?.offsetTop || 0;
+  const bottom = window.innerHeight - top + 6;
+  closeMenu();
+  const { menu, entries, updateAccess } = settingsMenu;
+  updateAccess();
+  menu.style.left = Math.max(8, Math.round(left)) + "px";
+  menu.style.bottom = Math.round(bottom) + "px";
+  menu.style.maxHeight = `calc(${Math.round(top - viewportTop - 14)}px - var(--sat))`;
+  showMenu(el.sidebarTools, menu);
+  if (focus) entries.find((entry) => !entry.hidden)?.focus();
 }
 
 const sidebarVisible = () => window.innerWidth <= 900 ? el.app.classList.contains("sidebar-open") : !el.app.classList.contains("sidebar-hidden");
@@ -5203,6 +5248,7 @@ async function openGuestWorkspacesModal() {
 
 function bindEvents() {
   initTaskNotifications();
+  settingsMenu = createSettingsMenu();
   window.addEventListener("storage", ({ key }) => {
     if (state.workspaceGroups && key === PROJECT_VIEW_KEY) state.collapsedGroups = savedPaths(PROJECT_VIEW_KEY);
     if ((state.workspaceGroups && [PROJECT_VIEW_KEY, REMOVED_KEY].includes(key)) ||

@@ -31,7 +31,7 @@
       if (meta) meta.setAttribute("content", topbarColors[skin][resolved]);
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="./styles.css?v=64" />
+  <link rel="stylesheet" href="./styles.css?v=65" />
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -96,10 +96,8 @@
       <button class="new-chat" id="newChatBtn"><svg><use href="#i-newchat"/></svg><span>新对话</span><kbd>⌘N</kbd></button>
       <div class="session-scroll" id="sessionList"></div>
       <div class="sidebar-foot">
-        <button class="workspace" id="sidebarTools" type="button" title="工具与设置" aria-label="工具与设置" aria-haspopup="menu" aria-expanded="false" aria-keyshortcuts="Meta+, Control+,">
-          <span class="ws-icon"><svg><use href="#i-settings"/></svg></span>
-          <span class="ws-text"><span class="ws-name">工具与设置</span></span>
-          <svg class="ws-caret"><use href="#i-down"/></svg>
+        <button class="icon-btn" id="sidebarTools" type="button" title="工具与设置" aria-label="工具与设置" aria-haspopup="menu" aria-expanded="false" aria-controls="settingsMenu" aria-keyshortcuts="Meta+, Control+,">
+          <svg aria-hidden="true"><use href="#i-settings"/></svg>
         </button>
         <button class="workspace" id="workspaceChip" type="button" title="切换工作区" aria-haspopup="menu" aria-expanded="false" hidden>
           <span class="ws-icon"><svg><use href="#i-folder"/></svg></span>
@@ -222,6 +220,6 @@
 <div class="menu-layer" id="menuLayer" hidden></div>
 <div class="modal-layer" id="modalLayer" hidden></div>
 <input type="file" id="fileInput" multiple hidden />
-<script type="module" src="./js/app.js?v=67"></script>
+<script type="module" src="./js/app.js?v=68"></script>
 </body>
 </html>
